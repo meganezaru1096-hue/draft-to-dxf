@@ -68,22 +68,24 @@
     init(e){
       this.editor=e;DraftHistory.init(e);
       const output=make('p','outputSummary');output.className='output-summary';output.setAttribute('aria-live','polite');$('tools-output').querySelector('.tool-body').prepend(output);
-      const history=make('span','historySummary');history.className='history-summary';$('activeInstruction').append(history);
+      const history=make('span','historySummary');history.className='history-summary';
       const snaps=make('div','snapStatus');snaps.className='snap-status';
       const toggle=make('button','toggleSnap','吸着 ON');toggle.type='button';toggle.onclick=()=>{const id=this.snapControl(e),n=$(id);n.checked=!n.checked;n.dispatchEvent(new Event('change',{bubbles:true}));e.update();};
       const midBtn=make('button','toggleSnapMid','中点');midBtn.type='button';midBtn.title='中点への吸着を切り替え';midBtn.onclick=()=>{const n=$('snapMidpoint');n.checked=!n.checked;n.dispatchEvent(new Event('change',{bubbles:true}));e.update();};
       const cenBtn=make('button','toggleSnapCenter','中心');cenBtn.type='button';cenBtn.title='円・円弧の中心への吸着を切り替え';cenBtn.onclick=()=>{const n=$('snapCenter');n.checked=!n.checked;n.dispatchEvent(new Event('change',{bubbles:true}));e.update();};
-      const snapText=make('span','snapDetail');snaps.append(toggle,midBtn,cenBtn,snapText);$('activeInstruction').before(snaps);
+      const snapText=make('span','snapDetail');snaps.append(toggle,midBtn,cenBtn,snapText);
+      if($('stageGuide')){snaps.append(history);$('stageGuide').append(snaps);}
+      else{$('activeInstruction').append(history);$('activeInstruction').before(snaps);}
 
       const group=make('details','tools-properties');group.className='tool-group';group.open=true;group.append(make('summary',null,'選択した要素'));
-      const body=make('div');body.className='tool-body';group.append(body);$('tools-edit').before(group);
+      const body=make('div');body.className='tool-body';group.append(body);$('tools-arc').before(group);
       body.append(make('p','propertySummary','線を1つ選ぶと寸法を確認・編集できます。'));
       const form=make('div','propertyFields');form.className='property-fields';
       for(const [id,label] of [['propertySize','長さ / 直径 mm'],['propertyMinor','短径 mm'],['propertyAngle','角度 °']]){const l=make('label',null,label),n=make('input',id);n.type='number';n.step='any';l.hidden=id==='propertyMinor';l.append(n);form.append(l);}
       const apply=make('button','applyProperties','寸法を変更');apply.type='button';apply.onclick=()=>this.applyProperties(e);form.append(apply);body.append(form,make('p','propertyHint','直線の角度は右0°・上90°。始点を維持。円・円弧は中心を維持します。'));
 
       const prod=make('details','tools-productivity');prod.className='tool-group';prod.open=true;prod.append(make('summary',null,'複写・移動・変形'));
-      const pb=make('div');pb.className='tool-body';prod.append(pb);$('tools-arc').before(prod);
+      const pb=make('div');pb.className='tool-body';prod.append(pb);$('tools-arc').after(prod);
       for(const [id,t,v] of [['copyX','移動 / 複写 横 mm','10'],['copyY','移動 / 複写 縦 mm','0'],['offsetDistance','オフセット mm','1']]){const l=make('label',null,t),n=make('input',id);n.type='number';n.step='any';n.value=v;l.append(n);pb.append(l);}
       for(const [id,t,f] of [['copySelected','選択を複写',()=>this.copy(e)],['moveSelected','選択を数値移動',()=>this.moveNumeric(e)],['offsetSelected','平行線 / 同心円を複写',()=>this.offset(e)]]){const b=make('button',id,t);b.type='button';b.onclick=f;pb.append(b);}
       const xformRow=make('div');xformRow.className='toolbar';
@@ -155,15 +157,29 @@
         const axisAngle=ellipse?(-s.rotation*180/Math.PI%180+180)%180:null;
         $('propertySummary').textContent=ellipse?`楕円 · 長径 ${(2*s.rx*mm).toFixed(3)} mm · 短径 ${(2*s.ry*mm).toFixed(3)} mm · 角度 ${axisAngle.toFixed(3)}°`:line?`直線 · 長さ ${(DraftGeometry.length(s)*mm).toFixed(3)} mm`:`${circle?'円':'円弧'} · 半径 ${(s.radius*mm).toFixed(3)} mm · 直径 ${(2*s.radius*mm).toFixed(3)} mm · 開き角 ${s.extent_deg.toFixed(3)}°`;
         $('propertyHint').textContent=(e.calibration?'設定した実寸':'用紙上の寸法（実寸未設定）')+(ellipse?'。楕円は中心固定・長軸は右0°/上90°。':'。直線は始点固定・右0°/上90°。円と円弧は中心固定。円弧の開き角は時計回りが正。');
-        if(key!==this.propertyKey){$('propertySize').value=Number(((ellipse?2*s.rx:line?DraftGeometry.length(s):s.radius*(circle?2:1))*mm).toPrecision(12));$('propertyAngle').value=ellipse?Number(axisAngle.toPrecision(12)):line?Number((-Math.atan2(s.p1[1]-s.p0[1],s.p1[0]-s.p0[0])*180/Math.PI).toPrecision(12)):s.extent_deg;if(ellipse)$('propertyMinor').value=Number((2*s.ry*mm).toPrecision(12));$('propertyAngle').disabled=circle;this.propertyKey=key;}
+        if(key!==this.propertyKey||this.propertySegment!==s){
+          const length=ellipse?2*s.rx:line?DraftGeometry.length(s):s.radius*(circle?2:1);
+          const angle=ellipse?axisAngle:line?-Math.atan2(s.p1[1]-s.p0[1],s.p1[0]-s.p0[0])*180/Math.PI:s.extent_deg;
+          this.propertyNumbers=DraftWorkflow.showNumbers([['propertySize',length,mm],['propertyAngle',angle],...(ellipse?[['propertyMinor',2*s.ry,mm]]:[])]);
+          $('propertyAngle').disabled=circle;this.propertyKey=key;this.propertySegment=s;
+        }
       }else{$('propertySummary').textContent=items.length?`${items.length}要素 · 合計長さ ${(items.reduce((n,x)=>n+DraftGeometry.length(x.s),0)*mm).toFixed(3)} mm`:'線を1つ選ぶと寸法を確認・編集できます。';this.propertyKey=null;}
       if(e.mode==='trimTo'){$('activeMode').textContent='切り詰め';$('instructionText').textContent=e.trimDraft?'②相手の線をクリック。赤が削除される側（Escで中止）':'①短くする側の端点をクリック → ②相手の線をクリック';}
       window.DraftSession?.update();
       DraftLayout.refreshPanels?.(e);
     },
-    applyProperties(e){try{if(e.busy||e.selected.size!==1)return;const {pi,si,s}=this.selected(e)[0],mm=this.scale(e),size=this.number('propertySize')/mm,angle=this.number('propertyAngle');if(!Number.isFinite(size)||size<=1e-6||size>1e7)throw Error('寸法は正の範囲内で指定してください。');const paths=structuredClone(e.doc.paths),p=paths[pi];let segment;
-      if(s.type==='line'){const a=angle*Math.PI/180;segment={...s,p1:[s.p0[0]+size*Math.cos(a),s.p0[1]-size*Math.sin(a)]};}
-      else if(s.type==='ellipse'){const minor=this.number('propertyMinor')/mm;if(minor<=2e-6||minor>size)throw Error('短径は0より大きく、長径以下で指定してください。');segment={...s,rx:size/2,ry:minor/2,rotation:-(angle%180)*Math.PI/180};}
+    applyProperties(e){try{if(e.busy||e.selected.size!==1)return;const {pi,si,s}=this.selected(e)[0];
+      const [size,angle,minor]=DraftWorkflow.readNumbers(this.propertyNumbers);
+      const [originalSize,originalAngle,originalMinor]=this.propertyNumbers.map(field=>field.original);
+      if(size===originalSize&&angle===originalAngle&&minor===originalMinor){$('propertyHint').textContent='変更はありません。';return;}
+      if(!Number.isFinite(size)||size<=1e-6||size>1e7)throw Error('寸法は正の範囲内で指定してください。');const paths=structuredClone(e.doc.paths),p=paths[pi];let segment;
+      if(s.type==='line'){
+        const a=angle*Math.PI/180,ratio=size/originalSize;
+        const keepDirection=angle===originalAngle&&originalSize>0;
+        const dx=keepDirection?(s.p1[0]-s.p0[0])*ratio:size*Math.cos(a),dy=keepDirection?(s.p1[1]-s.p0[1])*ratio:-size*Math.sin(a);
+        segment={...s,p1:[s.p0[0]+dx,s.p0[1]+dy]};
+      }
+      else if(s.type==='ellipse'){if(minor<=2e-6||minor>size)throw Error('短径は0より大きく、長径以下で指定してください。');segment={...s,rx:size/2,ry:minor/2,rotation:angle===originalAngle?s.rotation:-(angle%180)*Math.PI/180};}
       else{const circle=DraftGeometry.closed(s);if(!circle&&(!angle||Math.abs(angle)>360))throw Error('開き角は0°以外、±360°以内です。');segment={...s,radius:circle?size/2:size,extent_deg:circle?s.extent_deg:angle};}
       if(p.segments.length===1){p.segments[si]=segment;p.closed=DraftGeometry.closed(segment);}
       else{p.segments.splice(si,1);p.closed=false;paths.push({...p,segments:[segment],closed:DraftGeometry.closed(segment)});}

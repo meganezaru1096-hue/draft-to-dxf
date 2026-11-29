@@ -4,7 +4,7 @@ PDF・JPEG・PNG・TIFFの図面を線・円・円弧に変換し、修正して
 
 ## ブラウザで使う
 
-**[Draft to DXF を開く](https://meganezaru1096-hue.github.io/draft-to-dxf/?v=20261128)**
+**[Draft to DXF を開く](https://meganezaru1096-hue.github.io/draft-to-dxf/?v=20261129)**
 
 URLを開くだけで使用できます。ZIPのダウンロード・展開・追加インストールは不要です。初回は処理エンジンの読み込みに時間がかかります。
 図面はサーバーへ送信せず、ブラウザ内で処理します。完成したPDF・DXFは保存ボタンから保存できます。

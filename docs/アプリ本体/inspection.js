@@ -15,12 +15,13 @@ window.DraftInspect={
       const item=e.inspection?.items[e.inspection.index];if(e.busy||item?.kind!=='overlap')return;
       e.send({kind:'edit',action:'trimLine',refs:[item.ref],first:item.interval[0],second:item.interval[1]});
     };
-    document.getElementById('editCandidateArc').onclick=()=>{const item=e.inspection?.items[e.inspection.index];if(e.busy||!item)return;e.setMode('select');e.selected.add(item.ref.join(':'));e.update();e.draw();DraftWorkflow.readArc(e);const button=document.getElementById('readArc');button.closest('details').open=true;button.scrollIntoView({block:'nearest'});};
+    document.getElementById('editCandidateArc').onclick=()=>{const item=e.inspection?.items[e.inspection.index];if(e.busy||!item)return;e.setMode('select');e.selected.add(item.ref.join(':'));e.update();e.draw();DraftWorkflow.readArc(e);window.DraftLayout?.reveal('arc',false);const button=document.getElementById('readArc');button.closest('details').open=true;button.scrollIntoView({block:'nearest'});};
     document.getElementById('moveGapEndpoint').onclick=()=>{
       const item=e.inspection?.items[e.inspection.index];if(e.busy||!['gap','junction'].includes(item?.kind)||e.doc.paths[item.ref[0]].segments[item.ref[1]].type!=='line')return;
       e.setMode('endpoint');const segment=e.doc.paths[item.ref[0]].segments[item.ref[1]];
       e.endpointDraft={ref:item.ref.slice(),endpoint:item.endpoint,segment};
       e.endpointTarget={point:item.points[0].slice(),kind:'元の端点'};e.endpointSuggestedTarget=item.points[1].slice();e.update();e.draw();
+      window.DraftLayout?.reveal('endpoint',false);
       const button=document.getElementById('cancelEndpoint');button.closest('details').open=true;button.scrollIntoView({block:'nearest'});
     };
   },
@@ -128,6 +129,8 @@ window.DraftInspect={
   },
   update(e){
     const busy=e.busy||!e.doc,result=e.inspection;
+    const resultsBox=document.getElementById('inspectionResults');
+    if(resultsBox)resultsBox.hidden=!result;
     for(const id of ['scanCandidates','shortThreshold','gapThreshold','inspectGaps','inspectOverlap','overlapTolerance','inspectIsolated','isolationDistance','inspectJunctions','inspectContinuity'])document.getElementById(id).disabled=busy;
     const item=result?.items[result.index],segment=item?e.doc.paths[item.ref[0]].segments[item.ref[1]]:null;
     document.getElementById('moveGapEndpoint').disabled=busy||!['gap','junction'].includes(item?.kind)||segment?.type!=='line';

@@ -2,7 +2,7 @@ window.DraftTextTools={
   init(e){
     const style=document.createElement('style');style.textContent='#tools-text .tool-body{display:grid;gap:8px}#tools-text select,#tools-text textarea{width:100%;min-width:0;max-width:100%;box-sizing:border-box}#tools-text textarea{font:12px Meiryo,sans-serif;padding:8px;border:1px solid #c8d6d3;border-radius:6px;resize:vertical}#textRecognitionHint{overflow-wrap:anywhere}#acceptEngineeringSuggestion[hidden]{display:none}';document.head.append(style);
     this.editor=e;const make=(tag,id,text)=>{const n=document.createElement(tag);if(id)n.id=id;if(text)n.textContent=text;return n;};
-    const group=make('details','tools-text');group.className='tool-group';group.open=true;group.append(make('summary',null,'文字の確認・OCR'));
+    const group=make('details','tools-text');group.className='tool-group';group.open=false;group.append(make('summary',null,'文字の確認・OCR'));
     const body=make('div');body.className='tool-body';group.append(body);
     const label=make('label',null,'文字を表示'),show=make('input','showSemanticText');show.type='checkbox';show.checked=true;show.onchange=()=>e.draw();label.prepend(show);body.append(label,make('p','textCount'));
     const list=make('select','semanticTextList');list.setAttribute('aria-label','文字を選択');list.onchange=()=>this.read(e);body.append(list);

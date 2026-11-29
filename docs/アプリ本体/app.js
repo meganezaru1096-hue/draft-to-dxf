@@ -439,3 +439,67 @@ DraftWorkbench.init(editor);
 DraftSession.init(editor);
 window.DraftTextTools?.init(editor);
 window.DraftBridgeProposals?.init(editor);
+
+// Full-canvas drag-and-drop file loading (PDF / images / .d2d.json / .d2dw.json).
+(() => {
+  const wrap=document.getElementById('canvasWrap'),overlay=document.getElementById('dropOverlay');
+  if(!wrap)return;
+  const hasFiles=ev=>Array.from(ev.dataTransfer?.types||[]).includes('Files');
+  const setOver=active=>{
+    wrap.classList.toggle('is-dragover',active);
+    if(overlay)overlay.hidden=!active;
+  };
+  let dragDepth=0;
+  window.addEventListener('dragover',ev=>{if(hasFiles(ev))ev.preventDefault();});
+  window.addEventListener('drop',ev=>{if(hasFiles(ev))ev.preventDefault();});
+  wrap.addEventListener('dragenter',ev=>{
+    if(!hasFiles(ev))return;
+    ev.preventDefault();
+    dragDepth++;
+    setOver(true);
+  });
+  wrap.addEventListener('dragover',ev=>{
+    if(!hasFiles(ev))return;
+    ev.preventDefault();
+    if(ev.dataTransfer)ev.dataTransfer.dropEffect='copy';
+  });
+  wrap.addEventListener('dragleave',ev=>{
+    if(!hasFiles(ev))return;
+    dragDepth=Math.max(0,dragDepth-1);
+    if(dragDepth===0)setOver(false);
+  });
+  wrap.addEventListener('drop',ev=>{
+    if(!hasFiles(ev))return;
+    ev.preventDefault();
+    dragDepth=0;
+    setOver(false);
+    const file=ev.dataTransfer?.files?.[0];
+    if(!file)return;
+    if(editor.busy||!window.probeState.ready){
+      status.textContent='処理中または準備中です。完了してからファイルをドロップしてください。';
+      return;
+    }
+    const lower=file.name.toLowerCase();
+    const feedInput=(targetId,f)=>{
+      const node=document.getElementById(targetId);
+      if(!node)return false;
+      const dt=new DataTransfer();
+      dt.items.add(f);
+      node.files=dt.files;
+      node.dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    };
+    if(lower.endsWith('.d2dw.json')){
+      feedInput('openWorkspace',file);
+    }else if(lower.endsWith('.d2d.json')||lower.endsWith('.json')){
+      feedInput('openProject',file);
+    }else if(/\.(pdf|png|jpe?g|tiff?)$/i.test(lower)||/^(application\/pdf|image\/(png|jpeg|tiff|x-tiff))$/i.test(file.type)){
+      const dt=new DataTransfer();
+      dt.items.add(file);
+      input.files=dt.files;
+      convertSelected({fromInput:true});
+    }else{
+      status.textContent='未対応のファイル形式です（PDF / PNG / JPEG / TIFF / .d2d.json / .d2dw.json に対応）。';
+    }
+  });
+})();

@@ -41,6 +41,14 @@ window.DraftBackup={
     const hasBackup=!!(this.latest||this.workspace?.pages?.length);
     document.getElementById('restoreBackup').disabled=e.busy||!hasBackup;
     document.getElementById('downloadBackup').disabled=!this.latest;
+    const emptyRestore=document.getElementById('emptyRestoreBackup');
+    if(emptyRestore){
+      const canRestore=!e.busy&&hasBackup;
+      emptyRestore.hidden=!canRestore;
+      if(canRestore&&this.latest?.project?.name){
+        emptyRestore.lastChild.textContent=`前回の作業を再開（${this.latest.project.name}）`;
+      }
+    }
     if(this.ready){
       const multi=this.workspace?.pages?.length>1?`（${this.workspace.pages.length}ページの編集内容・元ファイルは別途保存）`:'';
       document.getElementById('backupHint').textContent=this.latest?`自動バックアップ：${this.latest.project.name}${multi} ／ ${new Date(this.latest.time).toLocaleString()}。同じブラウザで再開できます。ファイル保存も併用してください。`:'編集後に自動バックアップします。同じブラウザで複数ページの最新状態を保持します。';

@@ -194,12 +194,12 @@ window.DraftBridgeProposals = (() => {
     init(e) {
       const style = document.createElement('style');
       style.textContent = [
-        '#mlBridgePanel{display:grid;gap:6px;padding:10px;border:1px solid #c9d8d3;border-radius:8px;background:#f7fbfa;margin-top:8px}',
-        '#mlBridgePanel .ml-bridge-title{font-weight:600;font-size:13px;color:#1c473c;margin:0}',
+        '#mlBridgePanel{display:grid;gap:8px}',
         '#mlBridgePanel .ml-bridge-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}',
-        '#mlBridgePanel .ml-bridge-check{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.4;cursor:pointer}',
+        '#mlBridgePanel .ml-bridge-row[hidden]{display:none!important}',
+        '#mlBridgePanel .ml-bridge-check{display:flex;flex-wrap:nowrap!important;align-items:flex-start;gap:7px;font-size:12px;line-height:1.45;cursor:pointer}',
         '#mlBridgePanel .ml-bridge-check input{margin-top:2px;flex:0 0 auto}',
-        '#mlBridgePanel .ml-bridge-summary{font-size:12px;color:#39524c;margin:0;line-height:1.45}'
+        '#mlBridgePanel .ml-bridge-summary{font-size:12px;color:#39524c;margin:0;line-height:1.5}'
       ].join('');
       document.head.append(style);
 
@@ -211,8 +211,6 @@ window.DraftBridgeProposals = (() => {
       };
 
       const panel = make('div', 'mlBridgePanel');
-      const title = make('p', null, 'AI線切れ候補（直線＋円弧・確認承認）');
-      title.className = 'ml-bridge-title';
 
       const topRow = make('div'); topRow.className = 'ml-bridge-row';
       const scanBtn = make('button', 'scanBridgeProposals', '線切れ候補を提案（ML）');
@@ -238,21 +236,36 @@ window.DraftBridgeProposals = (() => {
       const summary = make('p', 'bridgeSummary', '候補は未検出です。スコアは正解確率ではありません。緑の線/円弧を確認して採用してください。');
       summary.className = 'ml-bridge-summary';
 
-      const navRow = make('div'); navRow.className = 'ml-bridge-row';
+      const navRow = make('div', 'bridgeNavRow'); navRow.className = 'ml-bridge-row'; navRow.hidden = true;
       const prevBtn = make('button', 'prevBridgeProposal', '前の候補'); prevBtn.type = 'button'; prevBtn.onclick = () => this.stepFocus(e, -1);
       const nextBtn = make('button', 'nextBridgeProposal', '次の候補'); nextBtn.type = 'button'; nextBtn.onclick = () => this.stepFocus(e, 1);
       const allBtn = make('button', 'acceptAllBridges', '全採用'); allBtn.type = 'button'; allBtn.onclick = () => this.setAll(e, true);
       const noneBtn = make('button', 'rejectAllBridges', '全除外'); noneBtn.type = 'button'; noneBtn.onclick = () => this.setAll(e, false);
       navRow.append(prevBtn, nextBtn, allBtn, noneBtn);
 
-      const actRow = make('div'); actRow.className = 'ml-bridge-row';
+      const actRow = make('div', 'bridgeActRow'); actRow.className = 'ml-bridge-row'; actRow.hidden = true;
       const applyBtn = make('button', 'applyBridgeProposals', '採用候補を反映'); applyBtn.type = 'button'; applyBtn.onclick = () => this.apply(e);
       const clearBtn = make('button', 'clearBridgeProposals', '候補を閉じる'); clearBtn.type = 'button'; clearBtn.onclick = () => { this.reset(e); e.update(); e.draw(); };
       actRow.append(applyBtn, clearBtn);
 
-      panel.append(title, topRow, inkLabel, summary, navRow, actRow);
-      const editBody = document.querySelector('#tools-edit .tool-body');
-      if (editBody) editBody.append(panel);
+      panel.append(topRow, inkLabel, summary, navRow, actRow);
+      if (window.DraftLayout?.register) {
+        const group = make('details', 'tools-mlBridge');
+        group.className = 'tool-group';
+        group.open = true;
+        const sum = make('summary');
+        const st = make('span', null, 'AI線切れ候補（ML）');
+        st.className = 'section-title';
+        sum.append(st);
+        const body = make('div');
+        body.className = 'tool-body';
+        body.append(panel);
+        group.append(sum, body);
+        DraftLayout.register('mlBridge', group);
+      } else {
+        const editBody = document.querySelector('#tools-edit .tool-body');
+        if (editBody) editBody.append(panel);
+      }
       this.update(e);
     },
 
@@ -430,6 +443,10 @@ window.DraftBridgeProposals = (() => {
       applyBtn.disabled = e.busy || !acceptedCount;
       applyBtn.textContent = acceptedCount ? `採用候補を反映（${acceptedCount}件）` : '採用候補を反映';
       document.getElementById('clearBridgeProposals').disabled = e.busy || !this.state;
+      const navRow = document.getElementById('bridgeNavRow');
+      if (navRow) navRow.hidden = !items.length;
+      const actRow = document.getElementById('bridgeActRow');
+      if (actRow) actRow.hidden = !this.state;
 
       const summary = document.getElementById('bridgeSummary');
       if (this.state) {

@@ -90,18 +90,35 @@ window.DraftWorkflow={
   cancel(e){if(e.processing)return;e.pendingPreview=null;e.update();e.draw();},
   scale(e){return e.calibration?.mmPerPixel??25.4/Number(document.getElementById('dpi').value);},
   selectedArc(e){if(e.selected.size!==1)return null;const ref=[...e.selected][0].split(':').map(Number),s=e.doc.paths[ref[0]].segments[ref[1]];return s.type==='arc'?{s,ref}:null;},
+  showNumbers(fields){
+    return fields.map(([id,original,factor=1])=>{
+      const input=document.getElementById(id),value=original*factor;
+      const rounded=!Number.isFinite(value)?'':Math.abs(value)>=1||value===0?Number(value.toFixed(3)):Number(value.toPrecision(4));
+      // A nearly complete arc must not be displayed as a full revolution.
+      input.value=Math.abs(value)<360&&Math.abs(rounded)===360?value:rounded;
+      return {input,original,factor,shown:input.value};
+    });
+  },
+  readNumbers(fields){
+    return fields.map(({input,original,factor,shown})=>{
+      const value=input.value.trim();
+      if(!value||!Number.isFinite(Number(value))||!Number.isFinite(factor)||factor<=0)throw Error('数値と縮尺を確認してください。');
+      return input.value===shown?original:Number(value)/factor;
+    });
+  },
   readArc(e){
     if(e.busy)return;const chosen=this.selectedArc(e);if(!chosen)return;const scale=this.scale(e),s=chosen.s;
-    for(const [id,value] of [['arcX',s.center[0]*scale],['arcY',s.center[1]*scale],['arcRadius',s.radius*scale],['arcStart',s.start_deg],['arcExtent',s.extent_deg]])document.getElementById(id).value=Number(value.toPrecision(12));
+    e.arcNumbers=this.showNumbers([['arcX',s.center[0],scale],['arcY',s.center[1],scale],['arcRadius',s.radius,scale],['arcStart',s.start_deg],['arcExtent',s.extent_deg]]);
     e.arcRef=chosen.ref.join(':');e.arcScale=scale;e.arcRevision=e.revision;
     document.getElementById('arcHint').textContent=`${e.calibration?'設定した実寸':'用紙上の寸法'}で表示。中心は左上基準、開始角・開き角は時計回りが正。「円・円弧を変更」で反映します。`;
   },
   arc(e){
     if(e.busy)return;const chosen=this.selectedArc(e);if(!chosen||chosen.ref.join(':')!==e.arcRef||e.arcScale!==this.scale(e)||e.arcRevision!==e.revision){document.getElementById('arcHint').textContent='対象を選び「値を表示」してから変更してください。縮尺変更後も読み直してください。';return;}
-    const scale=this.scale(e),values=['arcX','arcY','arcRadius','arcStart','arcExtent'].map(id=>document.getElementById(id).value.trim());
-    if(values.some(v=>!v||!Number.isFinite(Number(v)))){document.getElementById('arcHint').textContent='すべての値を数値で入力してください。';return;}
-    const [x,y,r,start,extent]=values.map(Number);
-    e.send({kind:'edit',action:'changeArc',refs:[chosen.ref],arc:{center:[x/scale,y/scale],radius:r/scale,start_deg:start,extent_deg:extent}});
+    try{
+      const [x,y,radius,start_deg,extent_deg]=this.readNumbers(e.arcNumbers),s=chosen.s;
+      if(x===s.center[0]&&y===s.center[1]&&radius===s.radius&&start_deg===s.start_deg&&extent_deg===s.extent_deg){document.getElementById('arcHint').textContent='変更はありません。';return;}
+      e.send({kind:'edit',action:'changeArc',refs:[chosen.ref],arc:{center:[x,y],radius,start_deg,extent_deg}});
+    }catch(error){document.getElementById('arcHint').textContent=error.message;}
   },
   box(e,a,b){
     const clamp=(v,max)=>Math.max(0,Math.min(max,v));
