@@ -1,9 +1,10 @@
-// Interactive human-in-the-loop ML line-bridge (V5 56-feat 5-expert / V4 / V3)
+// Interactive human-in-the-loop ML line-bridge (V6 64-feat / V5 56-feat / V4 / V3)
 // + co-circular broken-arc proposals. Never auto-applies without user approval.
 window.DraftBridgeProposals = (() => {
   const V3_LOG_INDICES = [0, 1, 4, 5, 7, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 36, 37];
   const V4_LOG_INDICES = [...V3_LOG_INDICES, 42, 43, 44];
   const V5_LOG_INDICES = [...V4_LOG_INDICES, 53, 54];
+  const V6_LOG_INDICES = [...V5_LOG_INDICES];
   const PRESETS = {
     strict: { threshold: 0.95, label: '厳格 (0.95・要確認)' },
     balanced: { threshold: 0.90, label: '標準 (0.90)' },
@@ -28,18 +29,22 @@ window.DraftBridgeProposals = (() => {
 
   function predictCommittee(model, rows) {
     const version = model.version;
-    if (model.format !== 'draft-to-dxf-experimental-bridge-committee' || ![3, 4, 5].includes(version)) {
+    if (model.format !== 'draft-to-dxf-experimental-bridge-committee' || ![3, 4, 5, 6].includes(version)) {
       throw Error('未対応のMLモデル形式です。');
     }
-    const nFeat = version === 5 ? 56 : (version === 4 ? 48 : 39);
-    const expectedLog = version === 5 ? V5_LOG_INDICES : (version === 4 ? V4_LOG_INDICES : V3_LOG_INDICES);
-    const kinds = version === 5
-      ? ['raw56', 'log56', 'sqrt56', 'raw56_fp', 'log56_fp']
-      : (version === 4 ? ['raw48', 'log48', 'sqrt48'] : ['raw21', 'raw39', 'log39']);
+    const nFeat = version === 6 ? 64 : (version === 5 ? 56 : (version === 4 ? 48 : 39));
+    const expectedLog = version === 6 ? V6_LOG_INDICES : (version === 5 ? V5_LOG_INDICES : (version === 4 ? V4_LOG_INDICES : V3_LOG_INDICES));
+    const kinds = version === 6
+      ? ['raw64', 'log64', 'sqrt64', 'raw64_fp', 'log64_fp']
+      : (version === 5
+        ? ['raw56', 'log56', 'sqrt56', 'raw56_fp', 'log56_fp']
+        : (version === 4 ? ['raw48', 'log48', 'sqrt48'] : ['raw21', 'raw39', 'log39']));
     const nExp = kinds.length;
-    const hidden = version === 5
-      ? (model.hidden_sizes || [48, 24])
-      : (version === 4 ? (model.hidden_sizes || [40, 20]) : [32, 16]);
+    const hidden = version === 6
+      ? (model.hidden_sizes || [40, 20])
+      : (version === 5
+        ? (model.hidden_sizes || [48, 24])
+        : (version === 4 ? (model.hidden_sizes || [40, 20]) : [32, 16]));
     if (
       model.input_clip !== 12 ||
       model.activation !== 'relu' ||
@@ -72,9 +77,9 @@ window.DraftBridgeProposals = (() => {
         if (model.weights[e] === 0) continue;
         const m = model.experts[e];
         const input = (version === 3 && e === 0) ? featRow.slice(0, 21) : featRow.slice();
-        if (m.kind === 'log39' || m.kind === 'log48' || m.kind === 'log56' || m.kind === 'log56_fp') {
+        if (m.kind === 'log39' || m.kind === 'log48' || m.kind === 'log56' || m.kind === 'log56_fp' || m.kind === 'log64' || m.kind === 'log64_fp') {
           for (const idx of expectedLog) input[idx] = Math.log1p(Math.max(0, input[idx]));
-        } else if (m.kind === 'sqrt48' || m.kind === 'sqrt56') {
+        } else if (m.kind === 'sqrt48' || m.kind === 'sqrt56' || m.kind === 'sqrt64') {
           for (const idx of expectedLog) input[idx] = Math.sqrt(Math.max(0, input[idx]));
         }
         let values = input.map((v, i) => Math.max(-12, Math.min(12, (v - m.mean[i]) / m.scale[i])));

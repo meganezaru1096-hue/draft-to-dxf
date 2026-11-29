@@ -256,6 +256,8 @@ self.onmessage = async (ev) => {
     });
   }
 
+  let cachedAssets = null;
+
   function resetWorker(reason = null) {
     poolEpoch++;
     for (const target of workers) try { target.terminate(); } catch (_) {}
@@ -267,54 +269,81 @@ self.onmessage = async (ev) => {
     workerPromise = null;
     workerModel = null;
     workerCount = 0;
+    cachedAssets = null;
     if (pending.size) {
       for (const [, entry] of pending) entry.reject(Error(reason || '高精度変換ワーカーを再初期化しました。'));
       pending.clear();
     }
   }
 
+  function bindWorker(target, epoch) {
+    target.onmessage = (ev) => {
+      const msg = ev.data || {};
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      if (msg.type === 'error') entry.reject(Error(msg.message || '高精度変換ワーカーでエラーが発生しました。'));
+      else entry.resolve(msg);
+    };
+    target.onerror = (err) => {
+      if (epoch === poolEpoch) resetWorker(err.message || '高精度変換ワーカーが停止しました。');
+    };
+  }
+
   async function ensureWorker(modelJson, progress, count) {
-    if (workerPromise && workerModel === modelJson && workerCount === count) return workerPromise;
-    if (workerPromise) resetWorker();
+    if (workerPromise && workerModel === modelJson && workerCount >= count) {
+      const pool = await workerPromise;
+      return pool.slice(0, count);
+    }
+    if (workerPromise && workerModel !== modelJson) resetWorker();
+    const prevPromise = workerPromise;
+    const prevCount = workerCount;
     workerModel = modelJson;
     workerCount = count;
     const epoch = poolEpoch;
     workerPromise = (async () => {
-      progress('高精度変換（ONNX WASM SIMD）を準備しています…');
-      const rawAssets = await ensureOrtAssets();
-      const fileMap = rawAssets?.files || rawAssets;
-      const ortJs = decodeBase64(fileMap['ort.wasm.min.js.gz']);
-      const ortMjs = decodeBase64(fileMap['ort-wasm-simd-threaded.mjs.gz']);
-      const ortWasm = decodeBase64(fileMap['ort-wasm-simd-threaded.wasm.gz']);
-      const modelGz = decodeBase64(modelJson.onnx_gz_b64);
-      if (epoch !== poolEpoch) throw Error('高精度変換モデルの初期化を中止しました。');
-
-      workerUrl = URL.createObjectURL(new Blob([ORT_WORKER_SOURCE], { type: 'text/javascript' }));
-      const created = Array.from({length:count}, () => new Worker(workerUrl));
-      workers = created;
-      await Promise.all(created.map(target => {
-      target.onmessage = (ev) => {
-        const msg = ev.data || {};
-        const entry = pending.get(msg.id);
-        if (!entry) return;
-        pending.delete(msg.id);
-        if (msg.type === 'error') entry.reject(Error(msg.message || '高精度変換ワーカーでエラーが発生しました。'));
-        else entry.resolve(msg);
-      };
-      target.onerror = (err) => {
-        if (epoch === poolEpoch) resetWorker(err.message || '高精度変換ワーカーが停止しました。');
-      };
-      // Independent one-thread SIMD sessions: no SharedArrayBuffer or cross-origin isolation required.
-      const files = {ortJs:ortJs.slice().buffer, ortMjs:ortMjs.slice().buffer,
-        ortWasm:ortWasm.slice().buffer, modelGz:modelGz.slice().buffer};
-      return callWorker(target, {type:'init',files},Object.values(files));
+      let existing = [];
+      if (prevPromise) {
+        existing = await prevPromise;
+        if (epoch !== poolEpoch) throw Error('高精度変換モデルの初期化を中止しました。');
+      }
+      if (!cachedAssets) {
+        progress('高精度変換（ONNX WASM SIMD）を準備しています…');
+        const rawAssets = await ensureOrtAssets();
+        const fileMap = rawAssets?.files || rawAssets;
+        cachedAssets = {
+          ortJs: decodeBase64(fileMap['ort.wasm.min.js.gz']),
+          ortMjs: decodeBase64(fileMap['ort-wasm-simd-threaded.mjs.gz']),
+          ortWasm: decodeBase64(fileMap['ort-wasm-simd-threaded.wasm.gz']),
+          modelGz: decodeBase64(modelJson.onnx_gz_b64)
+        };
+        if (epoch !== poolEpoch) throw Error('高精度変換モデルの初期化を中止しました。');
+      }
+      if (!workerUrl) {
+        workerUrl = URL.createObjectURL(new Blob([ORT_WORKER_SOURCE], { type: 'text/javascript' }));
+      }
+      const need = Math.max(0, count - existing.length);
+      if (!need) return existing;
+      const added = Array.from({ length: need }, () => new Worker(workerUrl));
+      workers = existing.concat(added);
+      await Promise.all(added.map(target => {
+        bindWorker(target, epoch);
+        // Independent one-thread SIMD sessions: no SharedArrayBuffer or cross-origin isolation required.
+        const files = {
+          ortJs: cachedAssets.ortJs.slice().buffer,
+          ortMjs: cachedAssets.ortMjs.slice().buffer,
+          ortWasm: cachedAssets.ortWasm.slice().buffer,
+          modelGz: cachedAssets.modelGz.slice().buffer
+        };
+        return callWorker(target, { type: 'init', files }, Object.values(files));
       }));
-      return created;
+      return workers;
     })().catch(err => {
       if (epoch === poolEpoch) resetWorker();
       throw err;
     });
-    return workerPromise;
+    const pool = await workerPromise;
+    return pool.slice(0, count);
   }
 
   function cancel() {
@@ -360,8 +389,8 @@ self.onmessage = async (ev) => {
     const localRepairOptions=opts.local_repair===false?null:(meta.local_repair?.model?meta.local_repair:null);
     const tile=opts.tile??meta.tile??384,overlap=opts.overlap??meta.overlap??48;
     const edgeMode=opts.edge_mode??(opts.ragged===undefined?null:(opts.ragged?'ragged':'legacy'))??meta.edge_mode??(meta.ragged?'ragged':'legacy');
-    const requestedWorkers=opts.workers??meta.workers??1;
-    if (![1,2].includes(requestedWorkers)) throw Error('AIワーカー数は1または2で指定してください。');
+    const requestedWorkers=opts.workers??meta.workers??2;
+    if (![1,2,3,4].includes(requestedWorkers)) throw Error('AIワーカー数は1〜4で指定してください。');
     const threshold = opts.threshold ?? (modelJson.metadata?.recommended_threshold ?? 0.31);
 
     // Handle light-lines-on-dark-background blueprints cleanly by auto-inverting before UNet
@@ -418,8 +447,12 @@ self.onmessage = async (ev) => {
 
     const featureMs=performance.now()-t0;
     const initStart=performance.now();
+    const hwCores = Math.max(1, Number(navigator?.hardwareConcurrency) || 4);
+    const adaptiveWorkers = (opts.workers != null)
+      ? requestedWorkers
+      : (queue.length >= 8 && hwCores >= 6 ? Math.min(4, Math.max(requestedWorkers, Math.floor(hwCores / 2))) : requestedWorkers);
     let pool=[];
-    if (queue.length) try { pool=await ensureWorker(modelJson,progress,Math.min(requestedWorkers,queue.length)); }
+    if (queue.length) try { pool=await ensureWorker(modelJson,progress,Math.min(adaptiveWorkers,queue.length)); }
     catch(err){if(seq!==runSeq||cancelled())return null;throw err;}
     const initMs=performance.now()-initStart,inferenceStart=performance.now();
     let sessionRunMs=0,processedPixels=0;

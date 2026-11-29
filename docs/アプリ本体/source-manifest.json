@@ -3,7 +3,7 @@
   "contour_compat.py": "1b4ca7b6e84a316ce1619b38c359caf13792bd76ddb0d85e7c69d65231a9bd43",
   "rotation_compat.py": "93e5c53e4ea840bba292534f60b4882180c18c4911cb5bc93d25e8b94627e75e",
   "document_bridge.py": "3115828a9dae7aa397f1788d4b5088f23f5ff51c9f0dd1423fc3a08e21bff9bf",
-  "ml_bridge_runtime.py": "d610a64599dbdc16e8b9cfc2eea61477074e23daa4aefdf165146e49c5c56a45",
+  "ml_bridge_runtime.py": "f8ae45ea5d461ec69ba8920cd3135d9673125334c41d87dd6321270fc87f8146",
   "sketch2vec/__init__.py": "4f54017d24a11d6852c959b36fb960bfd02652b90b3927ba216914da85c7da44",
   "sketch2vec/params.py": "481115988c68bb9e935ba1c13e1c880757ee163d892c4dc558a3828047302f6f",
   "sketch2vec/pipeline.py": "949c2ff34374d3f58366117931f7870e638eaf2ff3fbc9caeabb630f3c628dda",
@@ -19,5 +19,7 @@
   "sketch2vec/cad_consolidate.py": "48e8d9adba84c9ff1be8ec13a0c95bb531a847b445b35c16057b7a3adfa6d58e",
   "sketch2vec/local_repair.py": "4bd3738b17f92dd0bdd251b653d93e793b185882a8b9dd2057a64f20a1da56f0",
   "sketch2vec/outline_clip.py": "3847d3d5437aef32a6332be559be107279c2d9709908b99c26acdd5a0f21b5bb",
-  "sketch2vec/partial_repair.py": "c2b820f1bd9135f5d0f3a7b05b9581ad221b68dbc386e69e6e15fb9d77ad8e9d"
+  "sketch2vec/partial_repair.py": "e193bfcb8d24d05ef435ff7833c16b311b3ea6c4e07ff7614c06b64f06e63f11",
+  "sketch2vec/vector_ml.py": "d8daca91b7e3cb98a5d77265d4753c7fa6ce4d1176cc83ac125ee0e11e27dcbd",
+  "vector_layer_models.json": "361849fafb03bdd484f2a8c4de5acacb2843bcde1a98200bd2278dfd861b1f1b"
 }
