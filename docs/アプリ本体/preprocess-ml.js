@@ -518,12 +518,14 @@ self.onmessage = async (ev) => {
     const curveU8 = outCurve ? new Uint8Array(n) : null;
     const semanticU8 = outSemantic ? new Uint8Array(4*n) : null;
     const inkU8=localRepairOptions?new Uint8Array(n):null;
+    const inkProbU8=(!localRepairOptions&&n<=16000000)?new Uint8Array(n):null;
     const skelU8=localRepairOptions?new Uint8Array(n):null;
     for (let i = 0; i < n; i++) {
       const invW = 1.0 / Math.max(weight[i], 1e-6);
       const p = out[i] * invW;
       cleanGray[i] = p >= threshold ? 0 : 255;
       if(inkU8)inkU8[i]=Math.max(0,Math.min(255,Math.round(p*255)));
+      else if(inkProbU8)inkProbU8[i]=Math.max(0,Math.min(255,Math.round(p*255)));
       if(skelU8)skelU8[i]=Math.max(0,Math.min(255,Math.round(outSkel[i]*invW*255)));
       if (juncU8) juncU8[i] = Math.max(0, Math.min(255, Math.round(outJunc[i] * invW * 255)));
       if (curveU8) curveU8[i] = Math.max(0, Math.min(255, Math.round(outCurve[i] * invW * 255)));
@@ -531,6 +533,7 @@ self.onmessage = async (ev) => {
     }
     return {
       grayU8: cleanGray,
+      inkProbU8: inkProbU8 || inkU8,
       juncU8,
       curveU8,
       semanticU8,

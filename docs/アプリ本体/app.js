@@ -289,7 +289,7 @@ async function convertSelected(eventOrOptions=null){
       if(canvas.draftNativePaths)canvas.draftNativePaths=DraftTexts.removeOutlines(canvas.draftNativePaths,texts);
       tracing=DraftJapaneseOcr.eraseRecognized(tracing,texts);
     }
-    let aiGrayBuffer=null,aiJuncBuffer=null,aiCurveBuffer=null,aiSemanticBuffer=null,aiUpstreamOptions=null,aiNote=null,aiRepair={};
+    let aiGrayBuffer=null,aiInkProbBuffer=null,aiJuncBuffer=null,aiCurveBuffer=null,aiSemanticBuffer=null,aiUpstreamOptions=null,aiNote=null,aiRepair={};
     if(useAiPreprocess&&window.DraftPreprocessMl){
       const wAi=canvas.width,hAi=canvas.height;
       let srcGray;
@@ -306,6 +306,7 @@ async function convertSelected(eventOrOptions=null){
       });
       if(token!==conversionToken||!aiRes)return;
       aiGrayBuffer=aiRes.grayU8.buffer;
+      aiInkProbBuffer=(!aiRes.localRepairOptions&&aiRes.inkProbU8)?aiRes.inkProbU8.buffer:null;
       aiJuncBuffer=aiRes.juncU8?aiRes.juncU8.buffer:null;
       aiCurveBuffer=aiRes.curveU8?aiRes.curveU8.buffer:null;
       aiSemanticBuffer=aiRes.semanticU8?aiRes.semanticU8.buffer:null;
@@ -326,6 +327,7 @@ async function convertSelected(eventOrOptions=null){
     const diagnostics=!!window.probeState.enableDiagnostics;
     const ocrTextBoxes=texts.map(t=>{const b=DraftTexts.bounds(t);return {x0:b[0],y0:b[1],x1:b[2],y1:b[3],height:t.height};});
     const transfers=[pixels];
+    if(aiInkProbBuffer)transfers.push(aiInkProbBuffer);
     if(aiJuncBuffer)transfers.push(aiJuncBuffer);
     if(aiCurveBuffer)transfers.push(aiCurveBuffer);
     if(aiSemanticBuffer)transfers.push(aiSemanticBuffer);
@@ -334,6 +336,7 @@ async function convertSelected(eventOrOptions=null){
       kind:'image',width:canvas.width,height:canvas.height,pixels,channels,dpi,diagnostics,
       noise:Number(document.getElementById('noise').value),
       aiPreprocessed:!!aiGrayBuffer,
+      aiInkProbBytes:aiInkProbBuffer,
       aiJuncBytes:aiJuncBuffer,
       aiCurveBytes:aiCurveBuffer,
       aiSemanticBytes:aiSemanticBuffer,
