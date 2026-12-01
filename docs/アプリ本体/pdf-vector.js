@@ -15,12 +15,17 @@ window.DraftPdfVector={
   },
   classifyDash(dashArray){
     if(!Array.isArray(dashArray)||!dashArray.length)return 'solid';
-    const nums=dashArray.map(Number).filter(v=>Number.isFinite(v)&&v>0);
-    if(!nums.length)return 'solid';
-    if(nums.length>=4){
-      const onLengths=nums.filter((_,idx)=>idx%2===0);
+    const raw=dashArray.map(Number).filter(v=>Number.isFinite(v)&&v>=0);
+    if(!raw.length)return 'solid';
+    // PDF spec repeats odd-length dash arrays once to form on/off pairs.
+    const nums=raw.length%2===1?raw.concat(raw):raw;
+    const onLengths=[],offLengths=[];
+    for(let i=0;i<nums.length;i+=2){onLengths.push(nums[i]);offLengths.push(nums[i+1]);}
+    if(!offLengths.some(v=>v>1e-6))return 'solid';
+    if(onLengths.length>=2){
       const maxOn=Math.max(...onLengths),minOn=Math.min(...onLengths);
-      if(maxOn>=minOn*2.2)return 'dashdot';
+      // Support both short dashes ([28,3,3,3]) and zero-length round-cap dots ([8,2,0,2]).
+      if(maxOn>1e-6&&(minOn<=1e-6||maxOn>=minOn*1.9))return 'dashdot';
     }
     return 'dashed';
   },
@@ -325,7 +330,7 @@ window.DraftPdfVector={
   _isFullCircle(s){return s.type==='arc'&&Math.abs(s.extent_deg)>=359.999999;},
   _isClosedSeg(s){return s.type==='ellipse'||this._isFullCircle(s);},
   _consolidateVectorPaths(paths,clipBox){
-    const stats={deduped:0,chained:0,polyCircles:0,polyArcs:0,ellipses:0,arcsMerged:0,linesMerged:0,dashedCircles:0};
+    const stats={deduped:0,chained:0,polyCircles:0,polyArcs:0,ellipses:0,arcsMerged:0,linesMerged:0,dashedCircles:0,dashedLines:0,dashdotLines:0};
     if(!paths.length)return {paths,stats};
     const styleOf=p=>p.line_style||'solid';
     const insideClip=s=>{
@@ -990,11 +995,19 @@ window.DraftPdfVector={
             if(gapsDeg.at(-1)>Math.min(55.0,1.8*medianGap))continue;
             const circ={type:'arc',center:[cx,cy],radius:rad,start_deg:0,extent_deg:360};
             if(!insideClip(circ))continue;
-            // Classify dashed vs dashdot by alternating long/short lengths
-            const sortedLens=angs.map(u=>u.len).sort((u,v)=>u-v);
+            // Classify dashed vs dashdot by genuine bimodal alternating long/short lengths
+            const lensArr=angs.map(u=>u.len);
+            const sortedLens=lensArr.slice().sort((u,v)=>u-v);
             const loLen=sortedLens[Math.floor(sortedLens.length*0.2)];
             const hiLen=sortedLens[Math.floor(sortedLens.length*0.8)];
-            const lineStyle=hiLen>=loLen*2.0?'dashdot':'dashed';
+            let lineStyle='dashed';
+            if(hiLen>=loLen*2.0){
+              const split=Math.sqrt(Math.max(1e-4,loLen*hiLen));
+              const cls=lensArr.map(v=>v>=split?1:0);
+              let transitions=0;
+              for(let m=0;m<cls.length;m++)if(cls[m]!==cls[(m+1)%cls.length])transitions++;
+              if(transitions>=Math.max(4,Math.floor(cls.length*0.5)))lineStyle='dashdot';
+            }
             for(const k of members){usedDash.add(k);removedPaths.add(dashes[k].pi);}
             addedCircles.push({closed:true,line_style:lineStyle,segments:[circ]});
             stats.dashedCircles++;
@@ -1003,6 +1016,226 @@ window.DraftPdfVector={
         }
         if(removedPaths.size){
           work=work.filter((_,pi)=>!removedPaths.has(pi)).concat(addedCircles);
+        }
+      }
+    }
+
+    // Pass 7: Precision-first exploded straight dashed / dash-dot chain recovery
+    // Detects solid short-segment collinear sequences with periodic white gaps (no PDF setDash).
+    {
+      const maxGap=42.0,minGap=1.0,perpTol=0.35;
+      const cosLim=Math.cos(1.8*Math.PI/180),cosVec=Math.cos(8.0*Math.PI/180);
+      const cell=Math.max(24.0,maxGap*1.1);
+      const epGrid=new Map();
+      const addEp=(pi,pt)=>{
+        const k=`${Math.floor(pt[0]/cell)},${Math.floor(pt[1]/cell)}`;
+        let arr=epGrid.get(k);if(!arr){arr=[];epGrid.set(k,arr);}arr.push([pi,pt]);
+      };
+      for(let pi=0;pi<work.length;pi++){
+        for(const s of work[pi].segments){
+          const ends=this._segEnds(s);if(!ends)continue;
+          addEp(pi,ends[0]);addEp(pi,ends[1]);
+        }
+      }
+      const hasOtherEpNear=(pt,exclSet,rad)=>{
+        const gx=Math.floor(pt[0]/cell),gy=Math.floor(pt[1]/cell);
+        for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+          for(const [opi,opt] of epGrid.get(`${gx+dx},${gy+dy}`)||[]){
+            if(!exclSet.has(opi)&&Math.hypot(pt[0]-opt[0],pt[1]-opt[1])<=rad)return true;
+          }
+        }
+        return false;
+      };
+      const hasEpInGap=(pa,pb,ux,uy,gap,exclSet)=>{
+        const mid=[(pa[0]+pb[0])*0.5,(pa[1]+pb[1])*0.5];
+        const gx=Math.floor(mid[0]/cell),gy=Math.floor(mid[1]/cell);
+        for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+          for(const [opi,opt] of epGrid.get(`${gx+dx},${gy+dy}`)||[]){
+            if(exclSet.has(opi))continue;
+            const vx=opt[0]-pa[0],vy=opt[1]-pa[1];
+            const along=vx*ux+vy*uy;
+            if(along>0.6&&along<gap-0.6&&Math.abs(vx*uy-vy*ux)<=1.6)return true;
+          }
+        }
+        return false;
+      };
+      const cands=new Map();
+      const tipGrid=new Map();
+      for(let pi=0;pi<work.length;pi++){
+        const p=work[pi];
+        if(p.closed||p.segments.length!==1||styleOf(p)!=='solid')continue;
+        const s=p.segments[0];
+        if(s.type!=='line'||s._fromFlatten)continue;
+        const ln=Math.hypot(s.p1[0]-s.p0[0],s.p1[1]-s.p0[1]);
+        if(ln<0.5||ln>180.0)continue;
+        const excl=new Set([pi]);
+        const free0=!hasOtherEpNear(s.p0,excl,1.2),free1=!hasOtherEpNear(s.p1,excl,1.2);
+        if(!free0&&!free1)continue;
+        const ux=(s.p1[0]-s.p0[0])/ln,uy=(s.p1[1]-s.p0[1])/ln;
+        cands.set(pi,{pi,s,ln,ux,uy,free0,free1});
+        for(const [end,pt,isFree] of [[0,s.p0,free0],[1,s.p1,free1]]){
+          if(!isFree)continue;
+          const k=`${Math.floor(pt[0]/cell)},${Math.floor(pt[1]/cell)}`;
+          let arr=tipGrid.get(k);if(!arr){arr=[];tipGrid.set(k,arr);}arr.push([pi,end,pt]);
+        }
+      }
+      if(cands.size>=3){
+        const bestLink=new Map();
+        for(const [pi,ca] of cands){
+          for(const [endA,ptA,isFree] of [[0,ca.s.p0,ca.free0],[1,ca.s.p1,ca.free1]]){
+            if(!isFree)continue;
+            const outA=endA===0?[-ca.ux,-ca.uy]:[ca.ux,ca.uy];
+            const gx=Math.floor(ptA[0]/cell),gy=Math.floor(ptA[1]/cell);
+            let best=null;
+            for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+              for(const [pj,endB,ptB] of tipGrid.get(`${gx+dx},${gy+dy}`)||[]){
+                if(pj===pi)continue;
+                const cb=cands.get(pj);
+                const outB=endB===0?[-cb.ux,-cb.uy]:[cb.ux,cb.uy];
+                if(outA[0]*outB[0]+outA[1]*outB[1]>-cosLim)continue;
+                const dist=Math.hypot(ptB[0]-ptA[0],ptB[1]-ptA[1]);
+                if(dist<minGap||dist>maxGap)continue;
+                const vx=(ptB[0]-ptA[0])/dist,vy=(ptB[1]-ptA[1])/dist;
+                if(vx*outA[0]+vy*outA[1]<cosVec)continue;
+                // Perpendicular offset of both tips to the opposing lines
+                const perpA=Math.abs((ptB[0]-ptA[0])*outA[1]-(ptB[1]-ptA[1])*outA[0]);
+                const perpB=Math.abs((ptA[0]-ptB[0])*outB[1]-(ptA[1]-ptB[1])*outB[0]);
+                if(perpA>perpTol||perpB>perpTol)continue;
+                if(hasEpInGap(ptA,ptB,outA[0],outA[1],dist,new Set([pi,pj])))continue;
+                if(!best||dist<best[2])best=[pj,endB,dist,ptA,ptB];
+              }
+            }
+            if(best)bestLink.set(`${pi}:${endA}`,best);
+          }
+        }
+        const adj=new Map();
+        for(const [k,[pj,endB,dist,ptA,ptB]] of bestLink){
+          const [piStr,endAStr]=k.split(':');
+          const pi=Number(piStr),endA=Number(endAStr);
+          if(pj<=pi)continue;
+          const rev=bestLink.get(`${pj}:${endB}`);
+          if(rev&&rev[0]===pi&&rev[1]===endA){
+            if(!adj.has(pi))adj.set(pi,[]);
+            if(!adj.has(pj))adj.set(pj,[]);
+            adj.get(pi).push([pj,endA,endB,dist]);
+            adj.get(pj).push([pi,endB,endA,dist]);
+          }
+        }
+        const visited=new Set(),removedDash=new Set(),addedLines=[];
+        for(const [startPi] of cands){
+          if(visited.has(startPi))continue;
+          const nbs=adj.get(startPi);
+          if(!nbs||nbs.length!==1)continue;
+          const order=[startPi],gaps=[];
+          visited.add(startPi);
+          let cur=startPi,prevEnd=nbs[0][1];
+          // Determine outer start point of first segment (opposite to connected end)
+          const firstEndOut=1-prevEnd;
+          let lastEndOut=nbs[0][1];
+          while(true){
+            const curNbs=(adj.get(cur)||[]).filter(nb=>!visited.has(nb[0]));
+            if(curNbs.length!==1)break;
+            const [nj,_eCur,eNxt,dist]=curNbs[0];
+            visited.add(nj);
+            order.push(nj);
+            gaps.push(dist);
+            cur=nj;
+            lastEndOut=1-eNxt;
+            if((adj.get(cur)||[]).length>2)break;
+          }
+          const m=order.length;
+          if(m<3)continue;
+          // Verify global line straightness of all segment endpoints
+          const cFirst=cands.get(order[0]),cLast=cands.get(order[m-1]);
+          const startPt=firstEndOut===0?cFirst.s.p0:cFirst.s.p1;
+          const endPt=lastEndOut===0?cLast.s.p0:cLast.s.p1;
+          const totLen=Math.hypot(endPt[0]-startPt[0],endPt[1]-startPt[1]);
+          if(totLen<10.0)continue;
+          const gux=(endPt[0]-startPt[0])/totLen,guy=(endPt[1]-startPt[1])/totLen;
+          let maxDev=0;
+          for(const idx of order){
+            const seg=cands.get(idx).s;
+            maxDev=Math.max(
+              maxDev,
+              Math.abs((seg.p0[0]-startPt[0])*guy-(seg.p0[1]-startPt[1])*gux),
+              Math.abs((seg.p1[0]-startPt[0])*guy-(seg.p1[1]-startPt[1])*gux),
+            );
+          }
+          if(maxDev>0.45)continue;
+          // Gap regularity check
+          const sg=gaps.slice().sort((a,b)=>a-b);
+          const minG=sg[0],maxG=sg[sg.length-1],medG=sg[Math.floor(sg.length/2)];
+          const p10G=sg[Math.floor(sg.length*0.1)],p90G=sg[Math.min(sg.length-1,Math.floor(sg.length*0.9))];
+          if(medG>32.0||minG<1.0)continue;
+          if(sg.length>=4?(p90G/p10G>1.55||maxG/minG>1.9):(maxG/minG>1.55))continue;
+
+          const lens=order.map(idx=>cands.get(idx).ln);
+          const minL=Math.min(...lens),maxL=Math.max(...lens);
+          let detectedStyle=null;
+
+          // Pattern A: Alternating long/short -> dashdot (centerline / phantom line)
+          if(maxL>=minL*2.2){
+            const split=Math.sqrt(Math.max(1e-4,minL*maxL));
+            const longs=lens.filter(v=>v>=split),shorts=lens.filter(v=>v<split);
+            if(longs.length>=1&&shorts.length>=1){
+              const minLong=Math.min(...longs),maxLong=Math.max(...longs);
+              const minShort=Math.min(...shorts),maxShort=Math.max(...shorts);
+              const medLong=longs.slice().sort((a,b)=>a-b)[Math.floor(longs.length/2)];
+              const medShort=shorts.slice().sort((a,b)=>a-b)[Math.floor(shorts.length/2)];
+              // Check strict rhythm: no 2 consecutive longs (allow at most 2 consecutive shorts for 2-dot phantom)
+              const cls=lens.map(v=>v>=split?1:0);
+              let rhythmOk=true,consecL=0,consecS=0;
+              for(const c of cls){
+                if(c===1){consecL++;consecS=0;if(consecL>=2){rhythmOk=false;break;}}
+                else{consecS++;consecL=0;if(consecS>=3){rhythmOk=false;break;}}
+              }
+              // For minimal 3-segment chain, require strict symmetric L-S-L with tight gap match
+              if(m===3&&!(cls[0]===1&&cls[1]===0&&cls[2]===1&&maxG/minG<=1.35))rhythmOk=false;
+              // Allow slightly clipped outer ends when m >= 5
+              const innerLongs=m>=5?lens.slice(1,-1).filter(v=>v>=split):longs;
+              const longUniform=innerLongs.length<=1||(Math.max(...innerLongs)/Math.min(...innerLongs)<=1.65);
+              if(
+                rhythmOk&&
+                minLong>=maxShort*2.1&&
+                maxShort<=24.0&&
+                longUniform&&
+                maxShort/Math.max(0.4,minShort)<=2.2&&
+                medG<=medLong*1.05&&
+                medG>=Math.max(1.0,medShort*0.30)
+              ){
+                detectedStyle='dashdot';
+              }
+            }
+          }
+
+          // Pattern B: Uniform short dashes (>=4 segments) -> dashed (hidden line)
+          if(!detectedStyle&&m>=4){
+            const inner=lens.slice(1,-1);
+            const sIn=inner.slice().sort((a,b)=>a-b);
+            const minIn=sIn[0],maxIn=sIn[sIn.length-1],medIn=sIn[Math.floor(sIn.length/2)];
+            if(
+              medIn>=2.0&&medIn<=42.0&&
+              maxIn/minIn<=1.45&&
+              lens[0]<=maxIn*1.35&&lens[m-1]<=maxIn*1.35&&
+              lens[0]>=minIn*0.35&&lens[m-1]>=minIn*0.35&&
+              medG>=medIn*0.15&&medG<=medIn*1.65
+            ){
+              detectedStyle='dashed';
+            }
+          }
+
+          if(detectedStyle){
+            const mergedLine={type:'line',p0:startPt.slice(),p1:endPt.slice()};
+            if(insideClip(mergedLine)){
+              for(const idx of order)removedDash.add(idx);
+              addedLines.push({closed:false,line_style:detectedStyle,segments:[mergedLine]});
+              if(detectedStyle==='dashdot')stats.dashdotLines++;
+              else stats.dashedLines++;
+            }
+          }
+        }
+        if(removedDash.size){
+          work=work.filter((_,pi)=>!removedDash.has(pi)).concat(addedLines);
         }
       }
     }
@@ -1276,10 +1509,12 @@ window.DraftPdfVector={
     }
     const reducedNote=finalTotal<rawTotal?`（統合 ${rawTotal}→${finalTotal}要素）`:'';
     const shapeNote=`円 ${nCircles}・円弧 ${nArcs}`+(nEllipses?`・楕円 ${nEllipses}`:'');
+    const recoveredDashes=consolidated.stats.dashedLines+consolidated.stats.dashdotLines+consolidated.stats.dashedCircles;
+    const dashNote=`破線設定 ${dashes}命令`+(recoveredDashes?`・分解破線/鎖線 ${recoveredDashes}本復元`:'');
     return {
       paths,images,text,fills,nativeOps,unsafeOverpaint,
       vectorStats:{rawTotal,finalTotal,circles:nCircles,arcs:nArcs,ellipses:nEllipses,...consolidated.stats},
-      summary:`PDFベクター線を直接読込：${finalTotal}要素${reducedNote} ／ ${shapeNote}復元（曲線 ${curves}命令・折線円/分割円弧統合） ／ 線種反映（破線設定 ${dashes}命令） ／ 併存：画像 ${images}命令・文字 ${text}命令・塗り図形 ${fills}命令。`
+      summary:`PDFベクター線を直接読込：${finalTotal}要素${reducedNote} ／ ${shapeNote}復元（曲線 ${curves}命令・折線円/分割円弧統合） ／ 線種反映（${dashNote}） ／ 併存：画像 ${images}命令・文字 ${text}命令・塗り図形 ${fills}命令。`
     };
   }
 };
