@@ -146,6 +146,7 @@ window.DraftWorkflow={
           aiSemanticBytes=aiRes.semanticU8?aiRes.semanticU8.buffer:null;
           aiUpstreamOptions=window.DraftPreprocessMlModel?.metadata?.upstream||null;
           if(aiRes.localRepairOptions)aiRepair={aiInkBytes:aiRes.inkU8.buffer,aiSkelBytes:aiRes.skelU8.buffer,aiOriginalBytes:aiRes.normalizedOriginalU8.buffer,aiLocalRepairOptions:aiRes.localRepairOptions};
+          else aiRepair={aiOriginalBytes:(aiRes.normalizedOriginalU8||srcGray).buffer};
         }finally{e.setBusy(false);}
       }
       e.send({kind:'region',width:w,height:h,pixels,channels,aiPreprocessed:useAi,aiJuncBytes,aiCurveBytes,aiSemanticBytes,aiUpstreamOptions,...aiRepair,box:b,offset:[x,y],protection:e.protection,noise:Number(document.getElementById('regionNoise').value),dpi:Number(document.getElementById('dpi').value)||e.dpi||300});

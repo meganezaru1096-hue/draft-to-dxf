@@ -312,6 +312,7 @@ async function convertSelected(eventOrOptions=null){
       aiSemanticBuffer=aiRes.semanticU8?aiRes.semanticU8.buffer:null;
       aiUpstreamOptions=window.DraftPreprocessMlModel?.metadata?.upstream||null;
       if(aiRes.localRepairOptions)aiRepair={aiInkBytes:aiRes.inkU8.buffer,aiSkelBytes:aiRes.skelU8.buffer,aiOriginalBytes:aiRes.normalizedOriginalU8.buffer,aiLocalRepairOptions:aiRes.localRepairOptions};
+      else aiRepair={aiOriginalBytes:(aiRes.normalizedOriginalU8||srcGray).buffer};
       aiNote=`高精度変換（${aiRes.modelName||'CADLineUNet v5.2 (4-head ONNX)'}）適用：${aiRes.elapsedMs}ms（${aiRes.tilesTotal}タイル中 空${aiRes.tilesSkipped}スキップ）`;
     }
     const mergedNote=[canvas.draftImportNote,aiNote].filter(Boolean).join(' / ')||undefined;

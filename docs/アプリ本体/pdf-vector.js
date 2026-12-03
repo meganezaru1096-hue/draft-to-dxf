@@ -1107,6 +1107,119 @@ window.DraftPdfVector={
       }
     }
 
+    // Pass 5c: Post-circle/post-merge exact subsumed solid-Line dedup across multi-segment & closed paths.
+    // Eliminates redundant shared edges of titleblock cells/boxes lying mathematically on top of longer solid walls
+    // (perp <= 0.14px, strictly solid-on-solid, never affects dashed/centerlines or parallel walls!).
+    if(work.length>=2&&work.length<=60000){
+      const cosSub2=Math.cos(0.20*Math.PI/180),perpSub2=0.14,padSub2=0.20,cellS2=32.0;
+      const hostBins2=Array.from({length:18},()=>new Map());
+      const hostLarge2=Array.from({length:18},()=>[]);
+      const hosts2=[];
+      for(let pi=0;pi<work.length;pi++){
+        const p=work[pi];
+        if(styleOf(p)!=='solid')continue;
+        for(let si=0;si<p.segments.length;si++){
+          const s=p.segments[si];
+          if(s.type!=='line'||s._fromFlatten)continue;
+          const dx=s.p1[0]-s.p0[0],dy=s.p1[1]-s.p0[1],ln=Math.hypot(dx,dy);
+          if(ln<0.4)continue;
+          const ux=dx/ln,uy=dy/ln;
+          const ang=((Math.atan2(uy,ux)%Math.PI)+Math.PI)%Math.PI;
+          const ab=Math.min(17,Math.floor(ang*18/Math.PI));
+          const t0=s.p0[0]*ux+s.p0[1]*uy,t1=s.p1[0]*ux+s.p1[1]*uy;
+          const rec={pi,si,p0:s.p0,ln,ux,uy,lo:Math.min(t0,t1),hi:Math.max(t0,t1),ab,
+            x0:Math.min(s.p0[0],s.p1[0]),y0:Math.min(s.p0[1],s.p1[1]),
+            x1:Math.max(s.p0[0],s.p1[0]),y1:Math.max(s.p0[1],s.p1[1])};
+          const hIdx=hosts2.length;hosts2.push(rec);
+          const gx0=Math.floor((rec.x0-1)/cellS2),gx1=Math.floor((rec.x1+1)/cellS2);
+          const gy0=Math.floor((rec.y0-1)/cellS2),gy1=Math.floor((rec.y1+1)/cellS2);
+          if((gx1-gx0+1)*(gy1-gy0+1)>64){hostLarge2[ab].push(hIdx);}
+          else{
+            const m=hostBins2[ab];
+            for(let gx=gx0;gx<=gx1;gx++)for(let gy=gy0;gy<=gy1;gy++){
+              const k=`${gx},${gy}`;let a=m.get(k);if(!a){a=[];m.set(k,a);}a.push(hIdx);
+            }
+          }
+        }
+      }
+      const droppedSeg=new Set();
+      const checkLim2=Math.max(16000,hosts2.length*96);
+      let checked2=0;
+      scan2:for(let hq=0;hq<hosts2.length;hq++){
+        const qRec=hosts2[hq];
+        const p=work[qRec.pi],s=p.segments[qRec.si];
+        const mx=0.5*(s.p0[0]+s.p1[0]),my=0.5*(s.p0[1]+s.p1[1]);
+        const gx=Math.floor(mx/cellS2),gy=Math.floor(my/cellS2);
+        let subsumed=false;
+        for(const db of [-1,0,1]){
+          if(subsumed)break;
+          const b=(qRec.ab+db+18)%18;
+          const checkH=hIdx=>{
+            if(hIdx===hq||droppedSeg.has(hIdx))return false;
+            const h=hosts2[hIdx];
+            if(h.ln<qRec.ln-0.05||(Math.abs(h.ln-qRec.ln)<=0.05&&hIdx>hq))return false;
+            if(Math.abs(qRec.ux*h.ux+qRec.uy*h.uy)<cosSub2)return false;
+            const d0=Math.abs((s.p0[0]-h.p0[0])*h.uy-(s.p0[1]-h.p0[1])*h.ux);
+            const d1=Math.abs((s.p1[0]-h.p0[0])*h.uy-(s.p1[1]-h.p0[1])*h.ux);
+            if(d0>perpSub2||d1>perpSub2)return false;
+            const q0=s.p0[0]*h.ux+s.p0[1]*h.uy,q1=s.p1[0]*h.ux+s.p1[1]*h.uy;
+            return Math.min(q0,q1)>=h.lo-padSub2&&Math.max(q0,q1)<=h.hi+padSub2;
+          };
+          for(const hIdx of hostLarge2[b]){
+            if(++checked2>checkLim2)break scan2;
+            if(checkH(hIdx)){subsumed=true;break;}
+          }
+          if(subsumed)break;
+          const arr=hostBins2[b].get(`${gx},${gy}`);
+          if(arr)for(const hIdx of arr){
+            if(++checked2>checkLim2)break scan2;
+            if(checkH(hIdx)){subsumed=true;break;}
+          }
+        }
+        if(subsumed){droppedSeg.add(hq);stats.deduped++;stats.subsumedLines++;}
+      }
+      if(droppedSeg.size){
+        const droppedByPath=new Map();
+        for(const hq of droppedSeg){
+          const rec=hosts2[hq];
+          let stSet=droppedByPath.get(rec.pi);
+          if(!stSet){stSet=new Set();droppedByPath.set(rec.pi,stSet);}
+          stSet.add(rec.si);
+        }
+        const nextWork2=[];
+        for(let pi=0;pi<work.length;pi++){
+          const p=work[pi],dropSet=droppedByPath.get(pi);
+          if(!dropSet){nextWork2.push(p);continue;}
+          const segs=p.segments,n=segs.length;
+          if(dropSet.size>=n)continue;
+          // For closed paths with dropped edge(s), start right after a dropped edge so surviving edges stay contiguous!
+          let order;
+          if(p.closed){
+            let firstDrop=-1;
+            for(let si=0;si<n;si++)if(dropSet.has(si)){firstDrop=si;break;}
+            order=[];
+            for(let k=1;k<n;k++)order.push((firstDrop+k)%n);
+          }else{
+            order=Array.from({length:n},(_,i)=>i);
+          }
+          let run=[];
+          const flushRun=()=>{
+            if(!run.length)return;
+            const np={closed:false,segments:run};
+            if(p.line_style)np.line_style=p.line_style;
+            nextWork2.push(np);
+            run=[];
+          };
+          for(const si of order){
+            if(dropSet.has(si))flushRun();
+            else run.push(segs[si]);
+          }
+          flushRun();
+        }
+        work=nextWork2;
+      }
+    }
+
     // Pass 6: Exploded Dashed Circle recovery (>=8 disjoint tangent short chords/arcs around >=270° & all 4 quadrants)
     {
       const allEpCell=4.0,allEp=new Map();

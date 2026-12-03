@@ -537,7 +537,7 @@ self.onmessage = async (ev) => {
       juncU8,
       curveU8,
       semanticU8,
-      ...(localRepairOptions?{inkU8,skelU8,normalizedOriginalU8:workGray.slice(),localRepairOptions}:{}),
+      ...(localRepairOptions?{inkU8,skelU8,normalizedOriginalU8:workGray.slice(),localRepairOptions}:(invertedInput?{normalizedOriginalU8:workGray}:{})),
       width,
       height,
       tilesTotal,

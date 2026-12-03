@@ -8,7 +8,7 @@
   "sketch2vec/params.py": "481115988c68bb9e935ba1c13e1c880757ee163d892c4dc558a3828047302f6f",
   "sketch2vec/pipeline.py": "949c2ff34374d3f58366117931f7870e638eaf2ff3fbc9caeabb630f3c628dda",
   "sketch2vec/preprocess.py": "38c887418bf555e51c6de617cfb397d08e68be91b1250500f5baf8b5328a584a",
-  "sketch2vec/fitting.py": "1d4303088d7719a13284e87721eff5c305384bfe9bf3a8f7fa44117c2b1db6e4",
+  "sketch2vec/fitting.py": "66b01ff51c2d65e2848a3b451da7840b1158260d59cd647cae159081661fc9f1",
   "sketch2vec/primitives.py": "b226340fb14336aa6b000d7aee023b04197c4ca911e267502ed5e0684b11f055",
   "sketch2vec/regularize.py": "e0b4b2e5f9bc396e7c699f5bb6a879c13cb0ec707c678d8e176266f5007457ab",
   "sketch2vec/skeleton.py": "27e5a11ab21c9d24851acc20b3ee8cf0dac1d8129b35118761f9a02b619683fd",
@@ -16,10 +16,10 @@
   "sketch2vec/editing.py": "5de0f480311610c6fd018b36058b5187094fedad3f9c4180f9ac52377e91c22e",
   "sketch2vec/ellipse_fit.py": "e8b062e5c83340dd52c38e576128aef5970e05c6b8d8d63b41a21fb663b2a73c",
   "sketch2vec/batch_join.py": "27505e3d4cd684eddde023d559fff7ff64342e3e559a9c4975340be3b8f39f73",
-  "sketch2vec/cad_consolidate.py": "d76ed311335296093472262a45190e8807bfbd2667150f75e51ce34d4bb06a5e",
+  "sketch2vec/cad_consolidate.py": "b644d24d23870e8efabaa98c92b5b7aa188b45d89f8eb465f91700963087646f",
   "sketch2vec/local_repair.py": "4bd3738b17f92dd0bdd251b653d93e793b185882a8b9dd2057a64f20a1da56f0",
   "sketch2vec/outline_clip.py": "3847d3d5437aef32a6332be559be107279c2d9709908b99c26acdd5a0f21b5bb",
   "sketch2vec/partial_repair.py": "e193bfcb8d24d05ef435ff7833c16b311b3ea6c4e07ff7614c06b64f06e63f11",
-  "sketch2vec/vector_ml.py": "0ac76e3ce36b32fe196a55652e573666e917e6bc5de978568fdaee435cd7860e",
-  "vector_layer_models.json": "dceac4ae26125f5ea16917044b79344a0f698621defb3e3fef67ceca697dbedc"
+  "sketch2vec/vector_ml.py": "08667ae87df53ea67e744e7c95a008848146c46a46f79b6be57056119e5e2dd4",
+  "vector_layer_models.json": "26ce2202a63258ef399772e6c9a15ece62ccba0f6e1b9d435d41c6f193944024"
 }
