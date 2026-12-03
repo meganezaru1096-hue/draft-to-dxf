@@ -13,13 +13,13 @@
   "sketch2vec/regularize.py": "e0b4b2e5f9bc396e7c699f5bb6a879c13cb0ec707c678d8e176266f5007457ab",
   "sketch2vec/skeleton.py": "27e5a11ab21c9d24851acc20b3ee8cf0dac1d8129b35118761f9a02b619683fd",
   "sketch2vec/text_regions.py": "56cfca287b4660fe48a1053141a6f72d2a2b6cdd2346efeee5ec89a901d577d1",
-  "sketch2vec/editing.py": "a31afa83ffe7fafad0fd97fc626e57ed470a09b55d2454c5ba657cb08596cc42",
-  "sketch2vec/ellipse_fit.py": "8ff9e374c246fd1ebb0a7b5d7a463528c0f75bd4e0438187910b93e6d164c1cb",
-  "sketch2vec/batch_join.py": "af3351ae2ac75826ba3e4a5fb377d4b8b2bc1330c643d43ba5901e2f9957f61e",
-  "sketch2vec/cad_consolidate.py": "48e8d9adba84c9ff1be8ec13a0c95bb531a847b445b35c16057b7a3adfa6d58e",
+  "sketch2vec/editing.py": "5de0f480311610c6fd018b36058b5187094fedad3f9c4180f9ac52377e91c22e",
+  "sketch2vec/ellipse_fit.py": "e8b062e5c83340dd52c38e576128aef5970e05c6b8d8d63b41a21fb663b2a73c",
+  "sketch2vec/batch_join.py": "27505e3d4cd684eddde023d559fff7ff64342e3e559a9c4975340be3b8f39f73",
+  "sketch2vec/cad_consolidate.py": "d76ed311335296093472262a45190e8807bfbd2667150f75e51ce34d4bb06a5e",
   "sketch2vec/local_repair.py": "4bd3738b17f92dd0bdd251b653d93e793b185882a8b9dd2057a64f20a1da56f0",
   "sketch2vec/outline_clip.py": "3847d3d5437aef32a6332be559be107279c2d9709908b99c26acdd5a0f21b5bb",
   "sketch2vec/partial_repair.py": "e193bfcb8d24d05ef435ff7833c16b311b3ea6c4e07ff7614c06b64f06e63f11",
-  "sketch2vec/vector_ml.py": "d4556082cabaae8f8ab31c806cea5f2e06808f080a5bb250bd09789f95a5ce9a",
-  "vector_layer_models.json": "566067d2b6d7e82c6fe44e30e878aa9a5f2ac1ff29aa2ff2ab94346bd8ed9e42"
+  "sketch2vec/vector_ml.py": "0ac76e3ce36b32fe196a55652e573666e917e6bc5de978568fdaee435cd7860e",
+  "vector_layer_models.json": "dceac4ae26125f5ea16917044b79344a0f698621defb3e3fef67ceca697dbedc"
 }

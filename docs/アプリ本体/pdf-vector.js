@@ -330,7 +330,7 @@ window.DraftPdfVector={
   _isFullCircle(s){return s.type==='arc'&&Math.abs(s.extent_deg)>=359.999999;},
   _isClosedSeg(s){return s.type==='ellipse'||this._isFullCircle(s);},
   _consolidateVectorPaths(paths,clipBox){
-    const stats={deduped:0,chained:0,polyCircles:0,polyArcs:0,ellipses:0,arcsMerged:0,linesMerged:0,dashedCircles:0,dashedLines:0,dashdotLines:0};
+    const stats={deduped:0,subsumedLines:0,chained:0,polyCircles:0,polyArcs:0,ellipses:0,arcsMerged:0,linesMerged:0,dashedCircles:0,dashedLines:0,dashdotLines:0};
     if(!paths.length)return {paths,stats};
     const styleOf=p=>p.line_style||'solid';
     const insideClip=s=>{
@@ -378,6 +378,89 @@ window.DraftPdfVector={
         if(p.line_style)np.line_style=p.line_style;
         work.push(np);
       }
+    }
+
+    // Pass 1b: Spatially indexed containment deduplication for solid strokes only.
+    // A nested dashed stroke can fill the host's gaps, even with the same line style.
+    if(work.length>=2&&work.length<=60000){
+      const cosSub=Math.cos(0.25*Math.PI/180),perpSub=0.18,padSub=0.25;
+      const cellS=32.0;
+      const hostBins=Array.from({length:18},()=>new Map());
+      const hostLarge=Array.from({length:18},()=>[]);
+      const hosts=[];
+      for(let pi=0;pi<work.length;pi++){
+        const p=work[pi],st=styleOf(p);
+        if(st!=='solid')continue;
+        for(let si=0;si<p.segments.length;si++){
+          const s=p.segments[si];
+          if(s.type!=='line'||s._fromFlatten)continue;
+          const dx=s.p1[0]-s.p0[0],dy=s.p1[1]-s.p0[1],ln=Math.hypot(dx,dy);
+          if(ln<0.5)continue;
+          const ux=dx/ln,uy=dy/ln;
+          const ang=((Math.atan2(uy,ux)%Math.PI)+Math.PI)%Math.PI;
+          const ab=Math.min(17,Math.floor(ang*18/Math.PI));
+          const t0=s.p0[0]*ux+s.p0[1]*uy,t1=s.p1[0]*ux+s.p1[1]*uy;
+          const rec={pi,si,st,p0:s.p0,ln,ux,uy,lo:Math.min(t0,t1),hi:Math.max(t0,t1),ab,
+            x0:Math.min(s.p0[0],s.p1[0]),y0:Math.min(s.p0[1],s.p1[1]),
+            x1:Math.max(s.p0[0],s.p1[0]),y1:Math.max(s.p0[1],s.p1[1])};
+          const hIdx=hosts.length;hosts.push(rec);
+          const gx0=Math.floor((rec.x0-1)/cellS),gx1=Math.floor((rec.x1+1)/cellS);
+          const gy0=Math.floor((rec.y0-1)/cellS),gy1=Math.floor((rec.y1+1)/cellS);
+          if((gx1-gx0+1)*(gy1-gy0+1)>64){hostLarge[ab].push(hIdx);}
+          else{
+            const m=hostBins[ab];
+            for(let gx=gx0;gx<=gx1;gx++)for(let gy=gy0;gy<=gy1;gy++){
+              const k=`${gx},${gy}`;let a=m.get(k);if(!a){a=[];m.set(k,a);}a.push(hIdx);
+            }
+          }
+        }
+      }
+      const droppedPi=new Set();
+      // On a dense page keep unchecked geometry instead of falling back to a quadratic scan.
+      const checkLimit=Math.max(16000,hosts.length*96);
+      let checked=0;
+      scan:for(let pi=0;pi<work.length;pi++){
+        const p=work[pi];
+        if(p.closed||p.segments.length!==1||styleOf(p)!=='solid')continue;
+        const s=p.segments[0];
+        if(s.type!=='line'||s._fromFlatten)continue;
+        const dx=s.p1[0]-s.p0[0],dy=s.p1[1]-s.p0[1],ln=Math.hypot(dx,dy);
+        if(ln<0.2)continue;
+        const st=styleOf(p),ux=dx/ln,uy=dy/ln;
+        const ang=((Math.atan2(uy,ux)%Math.PI)+Math.PI)%Math.PI;
+        const ab=Math.min(17,Math.floor(ang*18/Math.PI));
+        const mx=0.5*(s.p0[0]+s.p1[0]),my=0.5*(s.p0[1]+s.p1[1]);
+        const gx=Math.floor(mx/cellS),gy=Math.floor(my/cellS);
+        let subsumed=false;
+        for(const db of [-1,0,1]){
+          if(subsumed)break;
+          const b=(ab+db+18)%18;
+          const checkHost=hIdx=>{
+            const h=hosts[hIdx];
+            if(h.pi===pi||droppedPi.has(h.pi)||h.st!==st)return false;
+            if(h.ln<ln-0.05||(Math.abs(h.ln-ln)<=0.05&&h.pi>pi))return false;
+            if(Math.abs(ux*h.ux+uy*h.uy)<cosSub)return false;
+            const d0=Math.abs((s.p0[0]-h.p0[0])*h.uy-(s.p0[1]-h.p0[1])*h.ux);
+            const d1=Math.abs((s.p1[0]-h.p0[0])*h.uy-(s.p1[1]-h.p0[1])*h.ux);
+            if(d0>perpSub||d1>perpSub)return false;
+            const q0=s.p0[0]*h.ux+s.p0[1]*h.uy,q1=s.p1[0]*h.ux+s.p1[1]*h.uy;
+            const qLo=Math.min(q0,q1),qHi=Math.max(q0,q1);
+            return qLo>=h.lo-padSub&&qHi<=h.hi+padSub;
+          };
+          for(const hIdx of hostLarge[b]){
+            if(++checked>checkLimit)break scan;
+            if(checkHost(hIdx)){subsumed=true;break;}
+          }
+          if(subsumed)break;
+          const arr=hostBins[b].get(`${gx},${gy}`);
+          if(arr)for(const hIdx of arr){
+            if(++checked>checkLimit)break scan;
+            if(checkHost(hIdx)){subsumed=true;break;}
+          }
+        }
+        if(subsumed){droppedPi.add(pi);stats.deduped++;stats.subsumedLines++;}
+      }
+      if(droppedPi.size)work=work.filter((_,pi)=>!droppedPi.has(pi));
     }
 
     // Pass 2: Strict degree-2 cross-path chaining (same line_style, tol=0.45px)
@@ -474,7 +557,16 @@ window.DraftPdfVector={
           const [nj,enterEnd]=nxt;
           if(nj===startPi){
             const [a,b]=[this._segEnds(chain[0])[0],this._segEnds(chain[chain.length-1])[1]];
-            closed=Math.hypot(a[0]-b[0],a[1]-b[1])<=1e-3;break;
+            const endGap=Math.hypot(a[0]-b[0],a[1]-b[1]);
+            if(endGap<=1e-3){
+              closed=true;
+            }else if(endGap<=tol&&chain.length>=4&&chain.every(s=>s.type==='line'&&!s._fromFlatten)){
+              // Close coordinate-quantized pure-Line rings (never touches open Bezier/Arc curves!)
+              const last=chain[chain.length-1];
+              chain[chain.length-1]={type:'line',p0:last.p0.slice(),p1:a.slice()};
+              closed=true;
+            }
+            break;
           }
           if(used.has(nj))break;
           cur=nj;exitEnd=1-enterEnd;
@@ -817,6 +909,73 @@ window.DraftPdfVector={
       }else{
         work=recovered;
       }
+      // Also merge facing co-circular Arc tips across open multi-segment paths (e.g. slot/fillet split by centerline)
+      if(work.length>=2&&work.length<=40000){
+        const aCell=16.0;
+        for(let round=0;round<3;round++){
+          const tipMap=new Map();
+          for(let pi=0;pi<work.length;pi++){
+            const p=work[pi];
+            if(p.closed||p.segments.length<2)continue;
+            const s0=p.segments[0],s1=p.segments[p.segments.length-1];
+            if(s0.type==='arc'&&!this._isFullCircle(s0)){
+              const pt=DraftGeometry.point(s0,0);
+              const k=`${Math.floor(pt[0]/aCell)},${Math.floor(pt[1]/aCell)}`;
+              let arr=tipMap.get(k);if(!arr){arr=[];tipMap.set(k,arr);}arr.push([pi,0,pt]);
+            }
+            if(s1.type==='arc'&&!this._isFullCircle(s1)){
+              const pt=DraftGeometry.point(s1,1);
+              const k=`${Math.floor(pt[0]/aCell)},${Math.floor(pt[1]/aCell)}`;
+              let arr=tipMap.get(k);if(!arr){arr=[];tipMap.set(k,arr);}arr.push([pi,1,pt]);
+            }
+          }
+          if(!tipMap.size)break;
+          const usedP=new Set(),mergedOut=[];
+          let didAny=false;
+          for(let pi=0;pi<work.length;pi++){
+            if(usedP.has(pi))continue;
+            const p=work[pi];
+            if(p.closed||p.segments.length<2){mergedOut.push(p);continue;}
+            const st=styleOf(p);
+            let spliced=false;
+            for(const [endA,segA] of [[0,p.segments[0]],[1,p.segments[p.segments.length-1]]]){
+              if(spliced||segA.type!=='arc'||this._isFullCircle(segA))continue;
+              const ptA=DraftGeometry.point(segA,endA);
+              const gx=Math.floor(ptA[0]/aCell),gy=Math.floor(ptA[1]/aCell);
+              const gapLim=Math.max(0.65,Math.min(2.5,segA.radius*0.012));
+              let match=null;
+              for(let dx=-1;dx<=1&&!match;dx++)for(let dy=-1;dy<=1&&!match;dy++){
+                for(const [pj,endB,ptB] of tipMap.get(`${gx+dx},${gy+dy}`)||[]){
+                  if(pj<=pi||usedP.has(pj)||styleOf(work[pj])!==st)continue;
+                  if(Math.hypot(ptA[0]-ptB[0],ptA[1]-ptB[1])>gapLim)continue;
+                  const segB=endB===0?work[pj].segments[0]:work[pj].segments[work[pj].segments.length-1];
+                  const saO=endA===0?this._reverseSeg(segA):segA;
+                  const sbO=endB===1?this._reverseSeg(segB):segB;
+                  const m=tryMergeTwoArcs(saO,sbO);
+                  if(m){match=[pj,endB,m];break;}
+                }
+              }
+              if(match){
+                const [pj,endB,m]=match;
+                let sa=p.segments.slice(),sb=work[pj].segments.slice();
+                if(endA===0)sa=sa.reverse().map(s=>this._reverseSeg(s));
+                if(endB===1)sb=sb.reverse().map(s=>this._reverseSeg(s));
+                const comb=sa.slice(0,-1).concat([m],sb.slice(1));
+                const e0=this._segEnds(comb[0]),e1=this._segEnds(comb[comb.length-1]);
+                const isCl=!!(e0&&e1&&comb.length>=2&&Math.hypot(e0[0][0]-e1[1][0],e0[0][1]-e1[1][1])<=1e-3);
+                const np={closed:isCl,segments:comb};
+                if(p.line_style)np.line_style=p.line_style;
+                mergedOut.push(np);
+                usedP.add(pi);usedP.add(pj);
+                stats.arcsMerged++;didAny=true;spliced=true;
+              }
+            }
+            if(!spliced)mergedOut.push(p);
+          }
+          if(!didAny)break;
+          work=mergedOut;
+        }
+      }
     }
 
     // Pass 4c: Absorb adjacent co-circular short Line chords into a neighboring Arc (fixes mixed Arc+Line circles)
@@ -874,6 +1033,79 @@ window.DraftPdfVector={
 
     // Pass 5: Exact-collinear adjacent Line merging inside paths (post-arc polish)
     mergeCollinearInPaths(work);
+
+    // Pass 5b: Exact-collinear touching single-Line cross-path merging (same line_style, T-junction safe!)
+    // Merging (0,0)-(50,0) + (50,0)-(100,0) into (0,0)-(100,0) preserves any perpendicular stem touching (50,0).
+    if(work.length>=2&&work.length<=60000){
+      const cosColX=Math.cos(0.25*Math.PI/180),gapX=0.25,perpX=0.12,cellX=8.0;
+      for(let round=0;round<4;round++){
+        const tipG=new Map();
+        const elig=[];
+        for(let pi=0;pi<work.length;pi++){
+          const p=work[pi];
+          if(p.closed||p.segments.length!==1)continue;
+          const s=p.segments[0];
+          if(s.type!=='line'||s._fromFlatten)continue;
+          const dx=s.p1[0]-s.p0[0],dy=s.p1[1]-s.p0[1],ln=Math.hypot(dx,dy);
+          if(ln<0.2)continue;
+          elig.push({pi,st:styleOf(p),p0:s.p0,p1:s.p1,ln,ux:dx/ln,uy:dy/ln});
+          const eIdx=elig.length-1;
+          for(const [end,pt] of [[0,s.p0],[1,s.p1]]){
+            const k=`${Math.floor(pt[0]/cellX)},${Math.floor(pt[1]/cellX)}`;
+            let a=tipG.get(k);if(!a){a=[];tipG.set(k,a);}a.push([eIdx,end,pt]);
+          }
+        }
+        if(elig.length<2)break;
+        const pairLink=new Map();
+        for(let ei=0;ei<elig.length;ei++){
+          const a=elig[ei];
+          for(const [endA,ptA] of [[0,a.p0],[1,a.p1]]){
+            const outA=endA===0?[-a.ux,-a.uy]:[a.ux,a.uy];
+            const gx=Math.floor(ptA[0]/cellX),gy=Math.floor(ptA[1]/cellX);
+            const hits=[];
+            for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+              for(const [ej,endB,ptB] of tipG.get(`${gx+dx},${gy+dy}`)||[]){
+                if(ej===ei)continue;
+                const b=elig[ej];
+                if(b.st!==a.st)continue;
+                const d=Math.hypot(ptA[0]-ptB[0],ptA[1]-ptB[1]);
+                if(d>gapX)continue;
+                const outB=endB===0?[-b.ux,-b.uy]:[b.ux,b.uy];
+                if(outA[0]*outB[0]+outA[1]*outB[1]>-cosColX)continue;
+                const farA=endA===0?a.p1:a.p0,farB=endB===0?b.p1:b.p0;
+                const lc=Math.hypot(farB[0]-farA[0],farB[1]-farA[1]);
+                if(lc<Math.max(a.ln,b.ln)*0.995)continue;
+                const ucx=(farB[0]-farA[0])/lc,ucy=(farB[1]-farA[1])/lc;
+                const pA=Math.abs((ptA[0]-farA[0])*ucy-(ptA[1]-farA[1])*ucx);
+                const pB=Math.abs((ptB[0]-farA[0])*ucy-(ptB[1]-farA[1])*ucx);
+                if(pA>perpX||pB>perpX)continue;
+                hits.push([ej,endB,d]);
+              }
+            }
+            if(hits.length===1)pairLink.set(`${ei}:${endA}`,hits[0]);
+          }
+        }
+        const usedPi=new Set(),added=[];
+        for(const [k,[ej,endB]] of pairLink){
+          const [eiS,endAS]=k.split(':'),ei=Number(eiS),endA=Number(endAS);
+          if(ej<=ei)continue;
+          const rev=pairLink.get(`${ej}:${endB}`);
+          if(!rev||rev[0]!==ei||rev[1]!==endA)continue;
+          const a=elig[ei],b=elig[ej];
+          if(usedPi.has(a.pi)||usedPi.has(b.pi))continue;
+          const farA=endA===0?a.p1:a.p0,farB=endB===0?b.p1:b.p0;
+          const seg={type:'line',p0:farA.slice(),p1:farB.slice()};
+          if(!insideClip(seg))continue;
+          const np={closed:false,segments:[seg]};
+          if(work[a.pi].line_style)np.line_style=work[a.pi].line_style;
+          added.push(np);
+          usedPi.add(a.pi);usedPi.add(b.pi);
+          stats.linesMerged++;
+        }
+        if(!usedPi.size)break;
+        work=work.filter((_,pi)=>!usedPi.has(pi)).concat(added);
+      }
+    }
 
     // Pass 6: Exploded Dashed Circle recovery (>=8 disjoint tangent short chords/arcs around >=270° & all 4 quadrants)
     {
