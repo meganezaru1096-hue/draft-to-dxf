@@ -47,7 +47,7 @@ async function getPdfLibrary() {
   })().catch(error => { pdfLibrary = null; throw error; });
   return pdfLibrary;
 }
-window.renderLocalPdf = async (file, pageNumber, dpi=300, {vectors=false,mode=vectors?'vector':'raster'}={}) => {
+window.renderLocalPdf = async (file, pageNumber, dpi=300, {vectors=false,mode=vectors?'vector':'raster',handdrawn=false}={}) => {
   if(!Number.isFinite(dpi)||dpi<72||dpi>1200)throw Error('読込DPIは72〜1200で指定してください。');
   const generation=++pdfReadGeneration;
   const lib = await getPdfLibrary();
@@ -109,6 +109,14 @@ window.renderLocalPdf = async (file, pageNumber, dpi=300, {vectors=false,mode=ve
         fallbackReason=error.message;
         canvas.draftImportNote=(clipping?'表示範囲を反映して画像から抽出':'自動判定：画像から抽出')+'（'+fallbackReason+'）';
         document.getElementById('pdfVectorWarning').textContent='';
+      }
+    }
+    if(handdrawn&&method==='raster'&&dpi===300){
+      const boostViewport=page.getViewport({scale:400/72});
+      const bw=Math.ceil(boostViewport.width),bh=Math.ceil(boostViewport.height);
+      if(bw*bh<=16500000&&Math.max(bw,bh)<=12000){
+        effectiveDpi=400;viewport=boostViewport;width=bw;height=bh;canvas.width=width;canvas.height=height;
+        canvas.draftImportNote=[canvas.draftImportNote,'手書き細線保護：400dpi高精細読込'].filter(Boolean).join(' ／ ');
       }
     }
     activePdfRender=page.render({canvasContext:canvas.getContext('2d'),viewport,background:'rgb(255,255,255)'});

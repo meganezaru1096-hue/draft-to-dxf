@@ -257,7 +257,8 @@ async function convertSelected(eventOrOptions=null){
   try{
     window.DraftSession?.beforeConvert(file,page,existingSourceId);
     document.getElementById('pdfVectorWarning').textContent='';
-    if(isPdf){status.textContent='PDFを読み込んでいます…';canvas=await window.renderLocalPdf(file,page,Number(document.getElementById('pdfDpi').value),{mode:document.getElementById('pdfInputMode').value});}
+    const drawingMode=(document.getElementById('drawingMode')?.value==='handdrawn')?'handdrawn':'standard';
+    if(isPdf){status.textContent='PDFを読み込んでいます…';canvas=await window.renderLocalPdf(file,page,Number(document.getElementById('pdfDpi').value),{mode:document.getElementById('pdfInputMode').value,handdrawn:drawingMode==='handdrawn'});}
     else if(isTiff){status.textContent='TIFFを読み込んでいます…';canvas=await renderLocalTiff(file,page,{grayOnly:true});}
     else{
       document.getElementById('pageCount').textContent='';
@@ -271,7 +272,6 @@ async function convertSelected(eventOrOptions=null){
     const dpi=canvas.draftDpi||(isPdf?300:Number(document.getElementById('dpi').value));
     if(!Number.isFinite(dpi)||dpi<1||dpi>9600)throw Error('出力解像度は1〜9600dpiで指定してください。');
     let texts=canvas.draftTexts||[],deskewAngle=0;
-    const drawingMode=(document.getElementById('drawingMode')?.value==='handdrawn')?'handdrawn':'standard';
     const noiseValue=drawingMode==='handdrawn'?1.25:1.0;
     const useAiPreprocess=(document.getElementById('preprocessMode')?.value==='ai')&&!canvas.draftPaths;
     if((document.getElementById('textMode').value==='auto'&&!texts.length)||useAiPreprocess){
