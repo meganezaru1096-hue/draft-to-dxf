@@ -463,6 +463,18 @@
   emptyActions.append(emptyOpenBtn,emptyProjBtn);
 
   const emptyModeRow=make('div','empty-mode-row');
+  const emptyTypeLabel=make('label','empty-mode-label','図面タイプ');
+  const emptyTypeSelect=document.createElement('select');
+  emptyTypeSelect.id='emptyDrawingMode';
+  for(const opt of el('drawingMode').options)emptyTypeSelect.add(new Option(opt.textContent,opt.value));
+  emptyTypeSelect.value=el('drawingMode').value;
+  emptyTypeSelect.onchange=()=>{
+    const src=el('drawingMode');
+    src.value=emptyTypeSelect.value;
+    src.dispatchEvent(new Event('change',{bubbles:true}));
+  };
+  el('drawingMode').addEventListener('change',()=>{emptyTypeSelect.value=el('drawingMode').value;});
+  emptyTypeLabel.append(emptyTypeSelect);
   const emptyPreLabel=make('label','empty-mode-label','変換モード');
   const emptyPreSelect=document.createElement('select');
   emptyPreSelect.id='emptyPreprocessMode';
@@ -475,7 +487,7 @@
   };
   el('preprocessMode').addEventListener('change',()=>{emptyPreSelect.value=el('preprocessMode').value;});
   emptyPreLabel.append(emptyPreSelect);
-  emptyModeRow.append(emptyPreLabel,make('span','empty-privacy','完全オフライン処理・外部送信なし'));
+  emptyModeRow.append(emptyTypeLabel,emptyPreLabel,make('span','empty-privacy','完全オフライン処理・外部送信なし'));
 
   const emptyRestoreBtn=make('button','empty-restore-btn','前回の自動バックアップから再開');
   emptyRestoreBtn.id='emptyRestoreBackup';emptyRestoreBtn.type='button';emptyRestoreBtn.hidden=true;
@@ -545,7 +557,9 @@
       emptyOpenBtn.disabled=e.busy||!window.probeState?.ready;
       emptyProjBtn.disabled=e.busy;
       emptyPreSelect.disabled=e.busy;
+      emptyTypeSelect.disabled=e.busy;
       emptyPreSelect.value=el('preprocessMode').value;
+      emptyTypeSelect.value=el('drawingMode').value;
       const restoreBtn=el('restoreBackup');
       if(restoreBtn){
         const canRestore=!restoreBtn.disabled&&!e.busy;

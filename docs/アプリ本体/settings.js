@@ -31,7 +31,7 @@
   const controls=sections.flatMap(s=>s[2]);
   const doubleClickLegacyFields=[['doubleClickGap','repairGap'],['doubleClickWidth','repairOffset'],['doubleClickAngle','repairAngle']];
   // Keep operation parameters and drawing dimensions separate from preferences.
-  const savedControls=new Set([...controls,'noise','pdfDpi','pdfInputMode','textMode','showOriginal','opacity','drawAxis','boxSelection','partialProposalMode','partialMultiBox','dxfLayerMode']);
+  const savedControls=new Set([...controls,'drawingMode','pdfDpi','pdfInputMode','textMode','showOriginal','opacity','drawAxis','boxSelection','partialProposalMode','partialMultiBox','dxfLayerMode']);
   const defaults=Object.fromEntries([...savedControls].map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));
   const defaultKeys=Object.fromEntries(actions.map(([id,,key])=>[id,key]));
   const storageKey='draft-to-dxf-settings-v1';let keys={...defaultKeys},values={...defaults},storageError='',restoredRecord=null,savedAt=0,revision=0,applying=false;

@@ -91,7 +91,7 @@ window.DraftEditor = class {
   update(){
     const compare=document.getElementById('compareBefore');compare.disabled=!!this.processing||!!this.pendingPreview||!this.doc;compare.textContent=this.comparing?'編集後に戻る':'修正前を比較';compare.setAttribute('aria-pressed',String(!!this.comparing));compare.classList.toggle('active-tool',!!this.comparing);
     document.getElementById('comparisonState').textContent=this.comparing?`修正前：${this.baselineLabel}（閲覧のみ）`:'編集後を表示';
-    for(const id of ['input','convert','dpi','noise','pdfPage','pdfDpi','textMode'])document.getElementById(id).disabled=this.busy||!window.probeState.ready;
+    for(const id of ['input','convert','dpi','drawingMode','pdfPage','pdfDpi','textMode'])document.getElementById(id).disabled=this.busy||!window.probeState.ready;
     for(const id of ['mode','tolerance'])document.getElementById(id).disabled=this.busy||!this.doc;
     DraftMeasure.update(this);
     DraftDraw.update(this);

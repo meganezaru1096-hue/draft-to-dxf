@@ -376,8 +376,10 @@ self.onmessage = async (ev) => {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || width*height>40000000 || grayU8.length!==width*height) throw Error('高精度変換の画像サイズが不正です。');
 
     progress('高精度変換モデルを読み込んでいます…');
-    const modelJson = await ensureModel();
+    const rootModel = await ensureModel();
     if (seq !== runSeq || cancelled()) return null;
+    const activePreset = (opts.preset === 'handdrawn' && rootModel?.variants?.handdrawn) ? 'handdrawn' : 'standard';
+    const modelJson = activePreset === 'handdrawn' ? rootModel.variants.handdrawn : rootModel;
     const isV5 = modelJson.format === 'draft-to-dxf-cadline-unet-v5-onnx' && modelJson.version === 5;
     const isV4 = modelJson.format === 'draft-to-dxf-cadline-unet-onnx' && modelJson.version === 4;
     if ((!isV5 && !isV4) || !modelJson.onnx_gz_b64) {
@@ -552,6 +554,8 @@ self.onmessage = async (ev) => {
       inferenceMs:Math.round(performance.now()-inferenceStart),
       sessionRunMs:Math.round(sessionRunMs),
       invertedInput,
+      preset: activePreset,
+      upstreamOptions: meta.upstream || null,
       modelVersion: modelJson.version,
       modelName: meta.model_name || meta.model || (isV5 ? 'CADLineUNet v5.2 (4-head ONNX)' : 'CADLineUNet v4 (ONNX)'),
       elapsedMs: Math.round(performance.now() - t0),

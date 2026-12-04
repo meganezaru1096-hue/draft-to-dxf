@@ -271,11 +271,13 @@ async function convertSelected(eventOrOptions=null){
     const dpi=canvas.draftDpi||(isPdf?300:Number(document.getElementById('dpi').value));
     if(!Number.isFinite(dpi)||dpi<1||dpi>9600)throw Error('出力解像度は1〜9600dpiで指定してください。');
     let texts=canvas.draftTexts||[],deskewAngle=0;
+    const drawingMode=(document.getElementById('drawingMode')?.value==='handdrawn')?'handdrawn':'standard';
+    const noiseValue=drawingMode==='handdrawn'?1.25:1.0;
     const useAiPreprocess=(document.getElementById('preprocessMode')?.value==='ai')&&!canvas.draftPaths;
     if((document.getElementById('textMode').value==='auto'&&!texts.length)||useAiPreprocess){
       if(canvas.draftGrayPixels){const tmp=document.createElement('canvas');tmp.width=canvas.width;tmp.height=canvas.height;const ctx=tmp.getContext('2d'),data=ctx.createImageData(tmp.width,tmp.height),gray=new Uint8Array(canvas.draftGrayPixels);for(let i=0;i<gray.length;i++){data.data[i*4]=data.data[i*4+1]=data.data[i*4+2]=gray[i];data.data[i*4+3]=255;}ctx.putImageData(data,0,0);for(const key of ['draftDpi','draftTotalPages','draftImportNote','draftNativePaths'])if(canvas[key]!==undefined)tmp[key]=canvas[key];canvas=tmp;tracing=canvas;}
       if(!canvas.draftPaths&&!canvas.draftNativePaths){
-        deskewAngle=await deskewCanvasInWorker(canvas,dpi,Number(document.getElementById('noise').value),token);
+        deskewAngle=await deskewCanvasInWorker(canvas,dpi,noiseValue,token);
         if(token!==conversionToken)return;
       }
       if(document.getElementById('textMode').value==='auto'&&!texts.length){
@@ -301,6 +303,7 @@ async function convertSelected(eventOrOptions=null){
         for(let i=0,p=0;i<srcGray.length;i++,p+=4)srcGray[i]=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;
       }
       const aiRes=await DraftPreprocessMl.restoreGray(srcGray,wAi,hAi,{
+        preset:drawingMode,
         progress:message=>{if(token===conversionToken)status.textContent=message;},
         cancelled:()=>token!==conversionToken
       });
@@ -310,10 +313,11 @@ async function convertSelected(eventOrOptions=null){
       aiJuncBuffer=aiRes.juncU8?aiRes.juncU8.buffer:null;
       aiCurveBuffer=aiRes.curveU8?aiRes.curveU8.buffer:null;
       aiSemanticBuffer=aiRes.semanticU8?aiRes.semanticU8.buffer:null;
-      aiUpstreamOptions=window.DraftPreprocessMlModel?.metadata?.upstream||null;
+      aiUpstreamOptions=aiRes.upstreamOptions||window.DraftPreprocessMlModel?.metadata?.upstream||null;
       if(aiRes.localRepairOptions)aiRepair={aiInkBytes:aiRes.inkU8.buffer,aiSkelBytes:aiRes.skelU8.buffer,aiOriginalBytes:aiRes.normalizedOriginalU8.buffer,aiLocalRepairOptions:aiRes.localRepairOptions};
       else aiRepair={aiOriginalBytes:(aiRes.normalizedOriginalU8||srcGray).buffer};
-      aiNote=`高精度変換（${aiRes.modelName||'CADLineUNet v5.2 (4-head ONNX)'}）適用：${aiRes.elapsedMs}ms（${aiRes.tilesTotal}タイル中 空${aiRes.tilesSkipped}スキップ）`;
+      const modePrefix=drawingMode==='handdrawn'?'高精度変換［手書き・古い図面］':'高精度変換';
+      aiNote=`${modePrefix}（${aiRes.modelName||'CADLineUNet v5.2 (4-head ONNX)'}）適用：${aiRes.elapsedMs}ms（${aiRes.tilesTotal}タイル中 空${aiRes.tilesSkipped}スキップ）`;
     }
     const mergedNote=[canvas.draftImportNote,aiNote].filter(Boolean).join(' / ')||undefined;
     nextMetadata={name:file.name.replace(/\.[^.]+$/,'')+(isPdf||isTiff?'_p'+page:''),dpi,dirty:true,note:mergedNote,totalPages:canvas.draftTotalPages||null,texts,originalBackground:(texts.length||aiGrayBuffer)?canvas.toDataURL('image/png'):null};
@@ -335,7 +339,8 @@ async function convertSelected(eventOrOptions=null){
     for(const key of ['aiInkBytes','aiSkelBytes','aiOriginalBytes'])if(aiRepair[key])transfers.push(aiRepair[key]);
     worker.postMessage({
       kind:'image',width:canvas.width,height:canvas.height,pixels,channels,dpi,diagnostics,
-      noise:Number(document.getElementById('noise').value),
+      noise:noiseValue,
+      drawingMode,
       aiPreprocessed:!!aiGrayBuffer,
       aiInkProbBytes:aiInkProbBuffer,
       aiJuncBytes:aiJuncBuffer,

@@ -17,6 +17,7 @@
   "sketch2vec/ellipse_fit.py": "e8b062e5c83340dd52c38e576128aef5970e05c6b8d8d63b41a21fb663b2a73c",
   "sketch2vec/batch_join.py": "27505e3d4cd684eddde023d559fff7ff64342e3e559a9c4975340be3b8f39f73",
   "sketch2vec/cad_consolidate.py": "b644d24d23870e8efabaa98c92b5b7aa188b45d89f8eb465f91700963087646f",
+  "sketch2vec/handdrawn.py": "f7a4dd04ad5b17917bd08100b12d6fd897b3ec5678efa25e8475b9b113e53019",
   "sketch2vec/local_repair.py": "4bd3738b17f92dd0bdd251b653d93e793b185882a8b9dd2057a64f20a1da56f0",
   "sketch2vec/outline_clip.py": "3847d3d5437aef32a6332be559be107279c2d9709908b99c26acdd5a0f21b5bb",
   "sketch2vec/partial_repair.py": "e193bfcb8d24d05ef435ff7833c16b311b3ea6c4e07ff7614c06b64f06e63f11",
