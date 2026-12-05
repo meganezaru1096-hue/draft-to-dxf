@@ -273,7 +273,7 @@ async function convertSelected(eventOrOptions=null){
     if(!Number.isFinite(dpi)||dpi<1||dpi>9600)throw Error('出力解像度は1〜9600dpiで指定してください。');
     let texts=canvas.draftTexts||[],deskewAngle=0;
     const noiseValue=drawingMode==='handdrawn'?1.25:1.0;
-    const useAiPreprocess=(document.getElementById('preprocessMode')?.value==='ai')&&!canvas.draftPaths;
+    const useAiPreprocess=!canvas.draftPaths;
     if((document.getElementById('textMode').value==='auto'&&!texts.length)||useAiPreprocess){
       if(canvas.draftGrayPixels){const tmp=document.createElement('canvas');tmp.width=canvas.width;tmp.height=canvas.height;const ctx=tmp.getContext('2d'),data=ctx.createImageData(tmp.width,tmp.height),gray=new Uint8Array(canvas.draftGrayPixels);for(let i=0;i<gray.length;i++){data.data[i*4]=data.data[i*4+1]=data.data[i*4+2]=gray[i];data.data[i*4+3]=255;}ctx.putImageData(data,0,0);for(const key of ['draftDpi','draftTotalPages','draftImportNote','draftNativePaths'])if(canvas[key]!==undefined)tmp[key]=canvas[key];canvas=tmp;tracing=canvas;}
       if(!canvas.draftPaths&&!canvas.draftNativePaths){
@@ -365,7 +365,18 @@ async function convertSelected(eventOrOptions=null){
     if(canvas&&'width' in canvas&&canvas instanceof HTMLCanvasElement)canvas.width=canvas.height=0;
   }
 }
-input.onchange=()=>{if(input.files[0])convertSelected({fromInput:true});};
+function onDrawingFileSelected(){
+  if(editor.busy)return;
+  if(editor.doc){
+    if(input.files[0])convertSelected({fromInput:true});
+    return;
+  }
+  document.getElementById('pdfPage').value=1;
+  document.getElementById('pageCount').textContent='';
+  status.textContent=input.files[0]?'図面タイプを選び、「変換」を押してください。':'図面ファイルを選択してください。';
+  editor.update();
+}
+input.onchange=onDrawingFileSelected;
 convertButton.onclick=()=>convertSelected();
 window.convertDraftSessionSource=(sourceId,page=null)=>convertSelected({sourceId,page});
 for(const id of ['delete','merge','mergeArcs','mergeEllipse','align','linearize','corner','horizontal','vertical','rotateCW','rotateCCW','undo','redo'])document.getElementById(id).onclick=()=>editor.edit(id);
@@ -506,7 +517,7 @@ window.DraftBridgeProposals?.init(editor);
       const dt=new DataTransfer();
       dt.items.add(file);
       input.files=dt.files;
-      convertSelected({fromInput:true});
+      onDrawingFileSelected();
     }else{
       status.textContent='未対応のファイル形式です（PDF / PNG / JPEG / TIFF / .d2d.json / .d2dw.json に対応）。';
     }

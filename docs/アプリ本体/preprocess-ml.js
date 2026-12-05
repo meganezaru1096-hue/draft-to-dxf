@@ -78,7 +78,7 @@ self.onmessage = async (ev) => {
         curveProb.set(outTensor.data.subarray(3 * plane, 4 * plane));
         const message = { type: 'done', id: msg.id, probs: inkProb.buffer, junc: juncProb.buffer, curve: curveProb.buffer, runMs };
         const transfer = [inkProb.buffer, juncProb.buffer, curveProb.buffer];
-        if (msg.needLocalRepair) {
+        if (msg.needLocalRepair || msg.needSkel) {
           const skelProb = new Float32Array(plane);
           skelProb.set(outTensor.data.subarray(plane, 2 * plane));
           message.skel = skelProb.buffer; transfer.push(skelProb.buffer);
@@ -389,6 +389,7 @@ self.onmessage = async (ev) => {
     const hasSemanticHeads = modelJson.channels_out >= 8;
     const meta=modelJson.metadata||{};
     const localRepairOptions=opts.local_repair===false?null:(meta.local_repair?.model?meta.local_repair:null);
+    const hystOpts=(hasStructHeads&&meta.hysteresis&&typeof meta.hysteresis==='object')?meta.hysteresis:null;
     const tile=opts.tile??meta.tile??384,overlap=opts.overlap??meta.overlap??48;
     const edgeMode=opts.edge_mode??(opts.ragged===undefined?null:(opts.ragged?'ragged':'legacy'))??meta.edge_mode??(meta.ragged?'ragged':'legacy');
     const requestedWorkers=opts.workers??meta.workers??2;
@@ -415,7 +416,7 @@ self.onmessage = async (ev) => {
     const outJunc = hasStructHeads ? new Float32Array(n) : null;
     const outCurve = hasStructHeads ? new Float32Array(n) : null;
     const outSemantic = hasSemanticHeads ? new Float32Array(4*n) : null;
-    const outSkel = localRepairOptions ? new Float32Array(n) : null;
+    const outSkel = (localRepairOptions || hystOpts) ? new Float32Array(n) : null;
     const weight = new Float32Array(n);
 
     const queue = [];
@@ -467,7 +468,7 @@ self.onmessage = async (ev) => {
         const src=ch*n+(y0+Math.min(r,th-1))*width,dst=ch*plane+r*pw;
         for(let c=0;c<pw;c++)patch[dst+c]=feats[src+x0+Math.min(c,tw-1)];
       }
-      return callWorker(target,{type:'tile',ph,pw,patch:patch.buffer,needLocalRepair:!!localRepairOptions},[patch.buffer]).then(res=>({job,res,pw,plane}));
+      return callWorker(target,{type:'tile',ph,pw,patch:patch.buffer,needLocalRepair:!!localRepairOptions,needSkel:!!hystOpts},[patch.buffer]).then(res=>({job,res,pw,plane}));
     };
     for (let qi = 0; qi < queue.length; qi+=pool.length) {
       if (seq !== runSeq || cancelled()) return null;
@@ -525,13 +526,76 @@ self.onmessage = async (ev) => {
     for (let i = 0; i < n; i++) {
       const invW = 1.0 / Math.max(weight[i], 1e-6);
       const p = out[i] * invW;
+      out[i] = p;
       cleanGray[i] = p >= threshold ? 0 : 255;
       if(inkU8)inkU8[i]=Math.max(0,Math.min(255,Math.round(p*255)));
       else if(inkProbU8)inkProbU8[i]=Math.max(0,Math.min(255,Math.round(p*255)));
-      if(skelU8)skelU8[i]=Math.max(0,Math.min(255,Math.round(outSkel[i]*invW*255)));
+      if(outSkel){
+        const sp = outSkel[i] * invW;
+        outSkel[i] = sp;
+        if(skelU8)skelU8[i]=Math.max(0,Math.min(255,Math.round(sp*255)));
+      }
       if (juncU8) juncU8[i] = Math.max(0, Math.min(255, Math.round(outJunc[i] * invW * 255)));
       if (curveU8) curveU8[i] = Math.max(0, Math.min(255, Math.round(outCurve[i] * invW * 255)));
       if (semanticU8) for(let ch=0;ch<4;ch++)semanticU8[ch*n+i]=Math.max(0,Math.min(255,Math.round(outSemantic[ch*n+i]*invW*255)));
+    }
+    if (hystOpts) {
+      const weakInk = Number(hystOpts.weak_ink ?? 0.20);
+      const weakSkel = Number(hystOpts.weak_skel ?? 0.30);
+      const isoSeedMin = Number(hystOpts.isolated_seed_min ?? 0.44);
+      const weak = new Uint8Array(n);
+      const core = new Uint8Array(n);
+      let coreCount = 0;
+      for (let i = 0; i < n; i++) {
+        const p = out[i];
+        const isCore = p >= threshold;
+        if (isCore) { core[i] = 1; coreCount++; }
+        if (isCore || p >= weakInk || (outSkel && outSkel[i] >= weakSkel)) weak[i] = 1;
+      }
+      cleanGray.fill(255);
+      if (coreCount > 0) {
+        const bfsQ = new Int32Array(n);
+        let head = 0, tail = 0;
+        for (let y = 0; y < height; y++) {
+          const row = y * width;
+          const y0 = y > 0 ? y - 1 : 0, y1 = y + 1 < height ? y + 1 : height - 1;
+          for (let x = 0; x < width; x++) {
+            const idx = row + x;
+            if (!core[idx]) continue;
+            let keepSeed = out[idx] >= isoSeedMin;
+            if (!keepSeed) {
+              const x0 = x > 0 ? x - 1 : 0, x1 = x + 1 < width ? x + 1 : width - 1;
+              outer: for (let ny = y0; ny <= y1; ny++) {
+                const nr = ny * width;
+                for (let nx = x0; nx <= x1; nx++) {
+                  const ni = nr + nx;
+                  if (ni !== idx && core[ni]) { keepSeed = true; break outer; }
+                }
+              }
+            }
+            if (keepSeed && cleanGray[idx] !== 0) {
+              cleanGray[idx] = 0;
+              bfsQ[tail++] = idx;
+            }
+          }
+        }
+        while (head < tail) {
+          const cur = bfsQ[head++];
+          const cy = (cur / width) | 0, cx = cur - cy * width;
+          const y0 = cy > 0 ? cy - 1 : 0, y1 = cy + 1 < height ? cy + 1 : height - 1;
+          const x0 = cx > 0 ? cx - 1 : 0, x1 = cx + 1 < width ? cx + 1 : width - 1;
+          for (let ny = y0; ny <= y1; ny++) {
+            const nr = ny * width;
+            for (let nx = x0; nx <= x1; nx++) {
+              const ni = nr + nx;
+              if (weak[ni] && cleanGray[ni] !== 0) {
+                cleanGray[ni] = 0;
+                bfsQ[tail++] = ni;
+              }
+            }
+          }
+        }
+      }
     }
     return {
       grayU8: cleanGray,

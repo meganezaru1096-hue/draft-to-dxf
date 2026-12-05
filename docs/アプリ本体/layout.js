@@ -448,8 +448,8 @@
   emptyZone.id='emptyDropZone';
   const emptyCard=make('div','empty-card');
   const emptyIcon=make('div','empty-icon');emptyIcon.append(icon('upload'));
-  const emptyTitle=make('h2','empty-title','図面をドロップして開始');
-  const emptyDesc=make('p','empty-desc','スキャン図面やPDFを変換し、CAD感覚で素早く修正してDXF・PDFを出力できます。');
+  const emptyTitle=make('h2','empty-title','図面をドロップ');
+  const emptyDesc=make('p','empty-desc','図面ファイルと図面タイプを選んでから「変換」を押してください。');
   const formatChips=make('div','empty-formats');
   for(const fmt of ['PDF','PNG','JPEG','TIFF','.d2d.json','.d2dw.json'])formatChips.append(make('span','format-chip',fmt));
   const emptyActions=make('div','empty-actions');
@@ -463,38 +463,72 @@
   emptyActions.append(emptyOpenBtn,emptyProjBtn);
 
   const emptyModeRow=make('div','empty-mode-row');
-  const emptyTypeLabel=make('label','empty-mode-label','図面タイプ');
-  const emptyTypeSelect=document.createElement('select');
-  emptyTypeSelect.id='emptyDrawingMode';
-  for(const opt of el('drawingMode').options)emptyTypeSelect.add(new Option(opt.textContent,opt.value));
-  emptyTypeSelect.value=el('drawingMode').value;
-  emptyTypeSelect.onchange=()=>{
-    const src=el('drawingMode');
-    src.value=emptyTypeSelect.value;
-    src.dispatchEvent(new Event('change',{bubbles:true}));
-  };
-  el('drawingMode').addEventListener('change',()=>{emptyTypeSelect.value=el('drawingMode').value;});
-  emptyTypeLabel.append(emptyTypeSelect);
-  const emptyPreLabel=make('label','empty-mode-label','変換モード');
-  const emptyPreSelect=document.createElement('select');
-  emptyPreSelect.id='emptyPreprocessMode';
-  for(const opt of el('preprocessMode').options)emptyPreSelect.add(new Option(opt.textContent,opt.value));
-  emptyPreSelect.value=el('preprocessMode').value;
-  emptyPreSelect.onchange=()=>{
-    const src=el('preprocessMode');
-    src.value=emptyPreSelect.value;
-    src.dispatchEvent(new Event('change',{bubbles:true}));
-  };
-  el('preprocessMode').addEventListener('change',()=>{emptyPreSelect.value=el('preprocessMode').value;});
-  emptyPreLabel.append(emptyPreSelect);
-  emptyModeRow.append(emptyTypeLabel,emptyPreLabel,make('span','empty-privacy','完全オフライン処理・外部送信なし'));
+  const emptyTypeWrap=make('div','empty-mode-field');
+  emptyTypeWrap.append(make('span','empty-mode-heading','図面タイプ'));
+  const emptyTypeButtons=make('div','drawing-mode-group');
+  emptyTypeButtons.id='emptyDrawingModeButtons';
+  emptyTypeButtons.setAttribute('role','group');
+  emptyTypeButtons.setAttribute('aria-label','図面タイプ');
+  const drawingModeSpecs=[
+    ['standard','標準','CAD印刷・きれいなPDF図面向け（高精度AI変換）'],
+    ['handdrawn','手書き・古い図面','手書き・コピー劣化・古いスキャン図面向け（専用AIモデル＋400dpi高精細読込）']
+  ];
+  for(const [val,label,tip] of drawingModeSpecs){
+    const b=make('button','drawing-mode-btn',label);
+    b.type='button';b.id='emptyDrawingMode-'+val;b.dataset.drawingMode=val;b.title=tip;
+    emptyTypeButtons.append(b);
+  }
+  emptyTypeWrap.append(emptyTypeButtons);
+  emptyModeRow.append(emptyTypeWrap,make('span','empty-privacy','高精度AI変換・完全オフライン処理'));
+
+  const emptyConversion=make('div','empty-conversion');
+  emptyConversion.hidden=true;
+  const emptyFileName=make('span','empty-filename');
+  emptyFileName.id='emptyFileName';emptyFileName.setAttribute('aria-live','polite');
+  const emptyConvertBtn=make('button','empty-primary-btn','変換');
+  emptyConvertBtn.id='emptyConvert';emptyConvertBtn.type='button';emptyConvertBtn.disabled=true;
+  emptyConvertBtn.setAttribute('aria-describedby',emptyFileName.id);
+  emptyConvertBtn.onclick=()=>el('convert').click();
+  emptyConversion.append(emptyFileName,emptyConvertBtn);
+
+  const allDrawingModeButtons=()=>[...document.querySelectorAll('.drawing-mode-btn[data-drawing-mode]')];
+  function syncDrawingModeButtons(disabled){
+    const src=el('drawingMode');if(!src)return;
+    const val=src.value==='handdrawn'?'handdrawn':'standard';
+    const isDisabled=typeof disabled==='boolean'?disabled:!!src.disabled;
+    for(const b of allDrawingModeButtons()){
+      const active=b.dataset.drawingMode===val;
+      b.classList.toggle('is-active',active);
+      b.setAttribute('aria-pressed',String(active));
+      b.disabled=isDisabled;
+    }
+  }
+  function setDrawingMode(val){
+    const src=el('drawingMode');if(!src||src.disabled)return;
+    const next=val==='handdrawn'?'handdrawn':'standard';
+    if(src.value!==next){
+      src.value=next;
+      src.dispatchEvent(new Event('change',{bubbles:true}));
+    }else{
+      syncDrawingModeButtons();
+    }
+  }
+  for(const container of [el('drawingModeButtons'),emptyTypeButtons]){
+    if(!container)continue;
+    container.addEventListener('click',event=>{
+      const btn=event.target.closest('button[data-drawing-mode]');
+      if(btn&&!btn.disabled)setDrawingMode(btn.dataset.drawingMode);
+    });
+  }
+  el('drawingMode').addEventListener('change',()=>syncDrawingModeButtons());
+  syncDrawingModeButtons(false);
 
   const emptyRestoreBtn=make('button','empty-restore-btn','前回の自動バックアップから再開');
   emptyRestoreBtn.id='emptyRestoreBackup';emptyRestoreBtn.type='button';emptyRestoreBtn.hidden=true;
   emptyRestoreBtn.prepend(icon('restore'));
   emptyRestoreBtn.onclick=()=>{if(!el('restoreBackup').disabled)el('restoreBackup').click();};
 
-  emptyCard.append(emptyIcon,emptyTitle,emptyDesc,formatChips,emptyActions,emptyModeRow,emptyRestoreBtn);
+  emptyCard.append(emptyIcon,emptyTitle,emptyDesc,formatChips,emptyActions,emptyModeRow,emptyConversion,emptyRestoreBtn);
   emptyZone.append(emptyCard);
 
   const dropOverlay=make('div','drop-overlay');
@@ -556,10 +590,14 @@
       view.hidden=!hasDoc;
       emptyOpenBtn.disabled=e.busy||!window.probeState?.ready;
       emptyProjBtn.disabled=e.busy;
-      emptyPreSelect.disabled=e.busy;
-      emptyTypeSelect.disabled=e.busy;
-      emptyPreSelect.value=el('preprocessMode').value;
-      emptyTypeSelect.value=el('drawingMode').value;
+      const pickedName=!hasDoc?(el('input').files[0]?.name||''):'';
+      emptyConversion.hidden=!pickedName;
+      if(emptyFileName.textContent!==pickedName){emptyFileName.textContent=pickedName;emptyFileName.title=pickedName;}
+      emptyConvertBtn.disabled=!pickedName||e.busy||!window.probeState?.ready;
+      emptyConvertBtn.textContent=e.busy?'変換中…':'変換';
+      emptyOpenBtn.classList.toggle('empty-primary-btn',!pickedName);
+      emptyOpenBtn.classList.toggle('empty-secondary-btn',!!pickedName);
+      syncDrawingModeButtons(e.busy||!window.probeState?.ready);
       const restoreBtn=el('restoreBackup');
       if(restoreBtn){
         const canRestore=!restoreBtn.disabled&&!e.busy;
