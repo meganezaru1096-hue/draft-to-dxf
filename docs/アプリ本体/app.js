@@ -159,7 +159,8 @@ function bindWorker(){
           background:p.background,dpi:p.dpi,name:p.name,dirty:false,calibration:p.calibration,
           baselineLabel:p.baselinePaths?(p.baselineLabel||'保存した比較基準'):'編集データの読込時',
           baselinePaths:data.response.baselinePaths,protection:p.protection,
-          backgroundTurns:p.backgroundTurns??0,baselineTurns:p.baselinePaths?(p.baselineTurns??0):0
+          backgroundTurns:p.backgroundTurns??0,baselineTurns:p.baselinePaths?(p.baselineTurns??0):0,
+          backgroundTransform:p.backgroundTransform,baselineTransform:p.baselinePaths?p.baselineTransform:null
         });
         input.value='';document.getElementById('pageCount').textContent='';
         window.DraftSession?.restored(editor);
@@ -379,7 +380,7 @@ function onDrawingFileSelected(){
 input.onchange=onDrawingFileSelected;
 convertButton.onclick=()=>convertSelected();
 window.convertDraftSessionSource=(sourceId,page=null)=>convertSelected({sourceId,page});
-for(const id of ['delete','merge','mergeArcs','mergeEllipse','align','linearize','corner','horizontal','vertical','rotateCW','rotateCCW','undo','redo'])document.getElementById(id).onclick=()=>editor.edit(id);
+for(const id of ['delete','merge','mergeArcs','mergeEllipse','align','linearize','corner','horizontal','vertical','rotateCW','rotateCCW','levelDrawing','undo','redo'])document.getElementById(id).onclick=()=>editor.edit(id);
 document.getElementById('mode').onchange=e=>editor.setMode(e.target.value);
 document.getElementById('fit').onclick=()=>editor.fit();document.getElementById('zoomIn').onclick=()=>editor.zoom(1.5);document.getElementById('zoomOut').onclick=()=>editor.zoom(1/1.5);
 for(const id of ['showOriginal','opacity'])document.getElementById(id).oninput=()=>editor.draw();
@@ -417,6 +418,7 @@ function restoreProjectData(p){
   p.calibration=DraftMeasure.validate(p.calibration);
   p.protection=DraftWorkflow.validate(p.protection);
   for(const key of ['backgroundTurns','baselineTurns'])if(p[key]!==undefined&&(!Number.isInteger(p[key])||p[key]<0||p[key]>3))throw Error('図面の回転状態が不正です。');
+  for(const key of ['backgroundTransform','baselineTransform'])DraftRotation.validateMatrix(p[key]);
   if(p.baselineLabel!==undefined&&(typeof p.baselineLabel!=='string'||p.baselineLabel.length>100))throw Error('比較基準の名前が不正です。');
   if(!Number.isInteger(p.width)||!Number.isInteger(p.height)||p.width<1||p.height<1||p.width>20000||p.height>20000||p.width*p.height>40000000)throw Error('画像寸法が不正です。');
   if(!Number.isFinite(p.dpi)||p.dpi<1||p.dpi>9600)throw Error('解像度が不正です。');

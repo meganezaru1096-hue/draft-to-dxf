@@ -412,7 +412,7 @@
   el('dpi').closest('label').firstChild.textContent='用紙換算DPI';
   el('dpi').closest('label').title='画像のpxを用紙上のmmへ換算します。PDFの用紙サイズと、実寸未設定時のDXFサイズに使用します。線の精度を上げる設定ではありません。';
   const rotations=make('span','rotation-buttons');
-  rotations.append(el('rotateCCW'),el('rotateCW'));
+  rotations.append(el('rotateCCW'),el('rotateCW'),el('levelDrawing'));
   view.append(rotations);
   el('rotateCCW').textContent='左90°';el('rotateCW').textContent='右90°';
 

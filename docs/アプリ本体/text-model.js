@@ -51,7 +51,7 @@ window.DraftTexts={
   draw(e,c){
     if(e.hideVectors||document.getElementById('showSemanticText')?.checked===false)return;
     const items=e.comparing?(e.baselineTexts||[]):(e.doc.texts||[]);c.save();
-    if(e.comparing)DraftRotation.context(c,e.doc.width,e.doc.height,e.baselineTurns);
+    if(e.comparing)DraftRotation.context(c,e.doc.width,e.doc.height,e.baselineTurns,e.baselineTransform);
     for(const t of items){
       c.save();c.translate(t.x,t.y);c.rotate(t.angle*Math.PI/180);c.font=t.height+'px "Yu Gothic",Meiryo,sans-serif';
       c.textBaseline='alphabetic';c.fillStyle=t.source==='ocr'?'#6643a4':'#24487c';

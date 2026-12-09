@@ -20,6 +20,7 @@
     if(!Array.isArray(p.paths)||p.baselineLabel!==undefined&&(typeof p.baselineLabel!=='string'||p.baselineLabel.length>100))throw Error('ページの線データ・比較基準が不正です。');
     if(p.background!=null&&(typeof p.background!=='string'||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(p.background)))throw Error('下絵が不正です。');
     for(const k of ['backgroundTurns','baselineTurns'])if(p[k]!==undefined&&(!Number.isInteger(p[k])||p[k]<0||p[k]>3))throw Error('回転状態が不正です。');
+    for(const k of ['backgroundTransform','baselineTransform'])DraftRotation.validateMatrix(p[k]);
     for(const paths of [p.paths,p.baselinePaths].filter(x=>x!==undefined)){
       if(!Array.isArray(paths)||paths.length>200000)throw Error('線データが不正です。');
       let count=0;

@@ -129,7 +129,9 @@ window.DraftWorkflow={
     if(e.busy||!e.regionBox||!e.background)return;
     try{
       const b=e.regionBox,pad=64,x=Math.max(0,b[0]-pad),y=Math.max(0,b[1]-pad),w=Math.min(e.doc.width,b[2]+pad)-x,h=Math.min(e.doc.height,b[3]+pad)-y;
-      const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');ctx.translate(-x,-y);DraftRotation.drawBackground(e,ctx);
+      const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');
+      if(e.backgroundTransform){ctx.fillStyle=DraftRotation.paperColor(e);ctx.fillRect(0,0,w,h);}
+      ctx.translate(-x,-y);DraftRotation.drawBackground(e,ctx);
       const rgba=ctx.getImageData(0,0,w,h).data;
       const useAi=!!document.getElementById('regionAiRestore')?.checked&&!!window.DraftPreprocessMl;
       const drawingMode=(document.getElementById('drawingMode')?.value==='handdrawn')?'handdrawn':'standard';

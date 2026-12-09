@@ -13,11 +13,12 @@ window.DraftEditor = class {
     if(this._drawFrame)return;
     this._drawFrame=requestAnimationFrame(()=>{this._drawFrame=0;this.draw();});
   }
-  setDocument(r,{background=null,dpi=300,name='drawing',dirty=true,calibration=null,baselineLabel='変換直後',baselinePaths=null,protection=[],backgroundTurns=0,baselineTurns=0}={}){
+  setDocument(r,{background=null,dpi=300,name='drawing',dirty=true,calibration=null,baselineLabel='変換直後',baselinePaths=null,protection=[],backgroundTurns=0,baselineTurns=0,backgroundTransform=null,baselineTransform=null}={}){
     window.DraftPartialRepair?.reset(this,true);
     this.drag=null;this.pendingMove=null;this.comparing=false;this.saveRequested=false;this.baseline=structuredClone(DraftPaths.normalize(baselinePaths||r.paths));this.baselineLabel=baselineLabel;
     this.pendingPreview=null;this.regionBox=null;this.protection=DraftWorkflow.validate(protection);this.protectionUndo=[];this.protectionRedo=[];this.revision=0;this.lastRequest=null;this.arcRef=null;
     this.rotationUndo=[];this.rotationRedo=[];this.pendingRotationMeta=null;this.backgroundTurns=backgroundTurns;this.baselineTurns=baselineTurns;
+    this.backgroundTransform=backgroundTransform;this.baselineTransform=baselineTransform;
     DraftMeasure.reset(this,calibration);
     DraftInspect.reset(this);
     DraftEndpoint.reset(this);
@@ -43,9 +44,11 @@ window.DraftEditor = class {
     this.stopBrush();this.cyclePick=null;
     DraftEndpoint.reset(this);DraftExtend.reset(this);DraftCut.reset(this);window.DraftBridgeProposals?.reset(this);
     this.drawPoints=[];this.drawHover=null;
+    const resized=this.doc.width!==p.width||this.doc.height!==p.height;
     this.doc={width:p.width,height:p.height,paths:DraftPaths.normalize(paths),texts:window.DraftTexts?DraftTexts.validate(p.texts):[]};this.baselineTexts=structuredClone(p.baselineTexts||this.doc.texts);
     this.name=p.name;this.dpi=p.dpi;
     this.backgroundTurns=p.backgroundTurns??0;this.baselineTurns=p.baselineTurns??0;
+    this.backgroundTransform=p.backgroundTransform??null;this.baselineTransform=p.baselineTransform??null;
     this.baseline=structuredClone(DraftPaths.normalize(p.baselinePaths||paths));
     this.baselineLabel=p.baselineLabel||this.baselineLabel;
     this.protection=DraftWorkflow.validate(p.protection);
@@ -59,6 +62,7 @@ window.DraftEditor = class {
     }
     if(DraftInspect.refreshAfterEdit)DraftInspect.refreshAfterEdit(this);
     else DraftInspect.reset(this);
+    if(resized)this.fit();
   }
   acceptEdit(response){
     const rotated=DraftWorkflow.accepted(this,response);
@@ -125,6 +129,7 @@ window.DraftEditor = class {
     document.getElementById('undo').disabled=this.busy||!this.undo;document.getElementById('redo').disabled=this.busy||!this.redo;
     for(const id of ['saveProject','exportPdf','exportDxf'])document.getElementById(id).disabled=this.busy||!this.doc;
     for(const id of ['rotateCW','rotateCCW'])document.getElementById(id).disabled=this.busy||!this.doc;
+    document.getElementById('levelDrawing').disabled=this.busy||!DraftRotation.referenceLine(this);
     document.getElementById('openProject').disabled=this.busy;
     if(this.doc){const dpi=Number(document.getElementById('dpi').value);document.getElementById('paperSize').textContent=Number.isFinite(dpi)&&dpi>0?`${(this.doc.width*25.4/dpi).toFixed(1)} × ${(this.doc.height*25.4/dpi).toFixed(1)} mm（用紙寸法）`:'';}
     if(window.DraftLayout)DraftLayout.update(this);
@@ -173,7 +178,7 @@ window.DraftEditor = class {
     const weight=1;
     // Optional baseline overlay behind edited vectors.
     if(!this.comparing&&this.overlayBaseline&&this.baseline&&!this.hideVectors){
-      c.save();DraftRotation.context(c,this.doc.width,this.doc.height,this.baselineTurns);
+      c.save();DraftRotation.context(c,this.doc.width,this.doc.height,this.baselineTurns,this.baselineTransform);
       c.strokeStyle='rgba(88,104,116,.45)';c.lineWidth=1/v.scale;c.beginPath();
       for(const p of this.baseline){for(const s of p.segments){if(s.type==='line')DraftGeometry.trace(c,s);else{c.stroke();c.beginPath();DraftGeometry.trace(c,s);c.stroke();c.beginPath();}}}
       c.stroke();c.restore();
@@ -181,7 +186,7 @@ window.DraftEditor = class {
     const displayed=this.comparing?this.baseline:this.doc.paths;
     if(!this.hideVectors){
       c.save();
-      if(this.comparing)DraftRotation.context(c,this.doc.width,this.doc.height,this.baselineTurns);
+      if(this.comparing)DraftRotation.context(c,this.doc.width,this.doc.height,this.baselineTurns,this.baselineTransform);
       const moving=this.drag?.move?.started?this.drag.move.delta:this.pendingMove?.delta;
       const buckets={solid:[],dashed:[],dashdot:[]};
       const selectedItems=[];
@@ -481,12 +486,20 @@ window.DraftEditor = class {
       document.getElementById('status').textContent='エラー: 許容ずれには正の数値を指定してください。';
       return;
     }
-    try{this.pendingRotationMeta=DraftRotation.prepare(this,action);}catch(error){document.getElementById('status').textContent=error.message;return;}
-    let reference={};if(action==='mergeArcs')try{reference=DraftCircleReference.raster(this);}catch(_){/* Geometry restoration remains available if the underlay cannot be sampled. */}
+    let reference={};
+    try{
+      if(action==='levelDrawing'){
+        const level=DraftRotation.prepareLevel(this);
+        if(!level){document.getElementById('status').textContent='選択した直線はすでに水平です。';return;}
+        this.pendingRotationMeta=level.meta;
+        reference={rotation:level.rotation,label:'基準線で図面を水平にする'};
+      }else this.pendingRotationMeta=DraftRotation.prepare(this,action);
+    }catch(error){document.getElementById('status').textContent=error.message;return;}
+    if(action==='mergeArcs')try{reference=DraftCircleReference.raster(this);}catch(_){/* Geometry restoration remains available if the underlay cannot be sampled. */}
     this.setBusy(true);
     this.send({kind:'edit',action,refs:[...this.selected].map(key=>key.split(':').map(Number)),anchors:Object.fromEntries(this.anchors),tolerance,relaxed:action==='mergeArcs',width:this.doc.width,height:this.doc.height,...reference});
   }
-  project(){return {format:'draft-to-dxf-project',version:1,width:this.doc.width,height:this.doc.height,dpi:Number(document.getElementById('dpi').value),name:this.name,paths:this.doc.paths,texts:this.doc.texts||[],baselineTexts:this.baselineTexts||[],background:this.backgroundData,backgroundTurns:this.backgroundTurns,baselineTurns:this.baselineTurns,calibration:this.calibration,protection:this.protection,baselinePaths:this.baseline,baselineLabel:this.baselineLabel};}
+  project(){return {format:'draft-to-dxf-project',version:1,width:this.doc.width,height:this.doc.height,dpi:Number(document.getElementById('dpi').value),name:this.name,paths:this.doc.paths,texts:this.doc.texts||[],baselineTexts:this.baselineTexts||[],background:this.backgroundData,backgroundTurns:this.backgroundTurns,baselineTurns:this.baselineTurns,...(this.backgroundTransform&&{backgroundTransform:this.backgroundTransform}),...(this.baselineTransform&&{baselineTransform:this.baselineTransform}),calibration:this.calibration,protection:this.protection,baselinePaths:this.baseline,baselineLabel:this.baselineLabel};}
   attach(){
     const canvas=this.canvas;
     canvas.addEventListener('contextmenu',e=>e.preventDefault());
