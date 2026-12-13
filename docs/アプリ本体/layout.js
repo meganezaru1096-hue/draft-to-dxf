@@ -328,8 +328,8 @@
   el('candidateSummary').after(inspectionResults);
   const advNote=inspectionAdvanced.querySelector(':scope > span');
   if(advNote){const p=make('p','note',advNote.textContent);advNote.remove();inspectionPanel.append(p);}
-  group('check','気になる線を点検',[inspectionPanel,gapControls,inspectionAdvanced],{open:true});
-  group('measure','距離測定・実寸合わせ',[toolbar('measureMode'),toolbar('applyScale')],{open:false});
+  group('check','気になる線を点検',[el('diffInspectPanel'),inspectionPanel,gapControls,inspectionAdvanced],{open:true});
+  group('measure','距離測定・実寸合わせ',[toolbar('measureMode'),toolbar('applyScale'),el('verifyScaleRow')],{open:false});
   group('output','PDF・DXFの出力設定',[toolbar('dpi')],{open:true});
 
   // Help in tab 1 (開く)

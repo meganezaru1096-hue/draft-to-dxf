@@ -29,9 +29,9 @@ window.DraftWorkflow={
       e.send({kind:'edit',action:'applyPreview',paths:p.paths,revision:p.revision,sourceAction:p.action});e.draw();
     };
     document.getElementById('cancelPreview').onclick=()=>this.cancel(e);
-    document.getElementById('selectAll').onclick=()=>{if(e.busy||!e.doc)return;e.selected.clear();e.anchors.clear();e.doc.paths.forEach((p,pi)=>{if(e.visible(p))p.segments.forEach((s,si)=>{if(DraftGeometry.allowed(p,s))e.selected.add(`${pi}:${si}`);});});e.update();e.draw();};
-    document.getElementById('clearSelection').onclick=()=>{if(e.busy)return;e.selected.clear();e.anchors.clear();e.update();e.draw();};
-    document.getElementById('selectFilter').onchange=()=>{e.selected.clear();e.anchors.clear();e.update();e.draw();};
+    document.getElementById('selectAll').onclick=()=>{if(e.busy||!e.doc)return;if(e.inspection)e.inspection.batch=null;e.selected.clear();e.anchors.clear();e.doc.paths.forEach((p,pi)=>{if(e.visible(p))p.segments.forEach((s,si)=>{if(DraftGeometry.allowed(p,s))e.selected.add(`${pi}:${si}`);});});e.update();e.draw();};
+    document.getElementById('clearSelection').onclick=()=>{if(e.busy)return;if(e.inspection)e.inspection.batch=null;e.selected.clear();e.anchors.clear();e.update();e.draw();};
+    document.getElementById('selectFilter').onchange=()=>{if(e.inspection)e.inspection.batch=null;e.selected.clear();e.anchors.clear();e.update();e.draw();};
     e.canvas.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&e.pendingPreview){ev.preventDefault();ev.stopImmediatePropagation();this.cancel(e);}},true);
   },
   padded(b){return [Math.max(-1e7,b[0]-4),Math.max(-1e7,b[1]-4),Math.min(1e7,b[2]+4),Math.min(1e7,b[3]+4)];},
@@ -181,6 +181,16 @@ window.DraftWorkflow={
 // Manual local redraw. The worker validates geometry/revision; these guides are
 // temporary and never become exported drawing paths until a candidate is chosen.
 window.DraftPartialRepair={
+  LOCAL_AI_PAD:64,
+  MAX_LOCAL_AI_BOX_PIXELS:2500000,
+  MAX_LOCAL_AI_TOTAL_PIXELS:4000000,
+  MAX_LOCAL_AI_CACHE_ENTRIES:16,
+  MAX_LOCAL_AI_CACHE_BYTES:8*1024*1024,
+  _localAiCache:new Map(),
+  _localAiCacheBytes:0,
+  _requestSeq:0,
+  _activeLocalAi:0,
+  _localAiBusy:false,
   validBox(box){return Array.isArray(box)&&box.length===4&&box.every(Number.isFinite)&&box[2]-box[0]>=3&&box[3]-box[1]>=3;},
   boxesOf(e){
     if(Array.isArray(e.partialRepairBoxes)&&e.partialRepairBoxes.length){
@@ -189,12 +199,35 @@ window.DraftPartialRepair={
     const single=e.partialRepairBox||e.partialRepairSession?.box||e.regionBox;
     return this.validBox(single)?[single]:[];
   },
+  clearLocalAiCache(){
+    this._localAiCache.clear();
+    this._localAiCacheBytes=0;
+  },
+  localAiCacheStats(){
+    return {entries:this._localAiCache.size,bytes:this._localAiCacheBytes,maxEntries:this.MAX_LOCAL_AI_CACHE_ENTRIES,maxBytes:this.MAX_LOCAL_AI_CACHE_BYTES};
+  },
+  cancel(e,{keepBusy=false}={}){
+    this._requestSeq++;
+    const wasLocal=this._localAiBusy||this._activeLocalAi>0;
+    if(this._activeLocalAi>0)window.DraftPreprocessMl?.cancel?.();
+    this._localAiBusy=false;
+    if(e&&wasLocal){
+      e._partialRepairFallbackNote=null;
+      e.partialRepairStatus='部分修復の局所AI判定を中止しました。必要に応じて再実行できます。';
+      if(!keepBusy&&window.probeState?.ready&&!window.DraftRuntime?.failed){
+        e.setBusy(false);
+      }
+      this.update(e);
+    }
+  },
   reset(e,clearBox=false){
+    if(clearBox)this._requestSeq++;
     const previousBoxes=!clearBox?this.boxesOf(e).map(b=>b.slice()):[];
     if(clearBox&&e.mode==='partialRepair')e.regionBox=null;
     e.partialRepairBoxes=previousBoxes;
     e.partialRepairBox=previousBoxes.length?previousBoxes.at(-1).slice():null;
     e.partialRepairSession=null;e.partialRepairHover=null;
+    e._partialRepairFallbackNote=null;
     e.partialRepairStatus=previousBoxes.length?'図面が変わったため候補を解除しました。指定した範囲は残っているため再実行できます。':'修正したい部分を囲み、「一括修復」または「消去・候補を出す」を実行します。下絵と枠外の線は残ります。';
     e.partialRepairRenderKey=null;
   },
@@ -262,6 +295,89 @@ window.DraftPartialRepair={
     for(const i of activeIdx)if(!conflict[i])count++;
     return count;
   },
+  bgFingerprint(dataUrl){
+    if(typeof dataUrl!=='string'||!dataUrl.length)return 'none';
+    const len=dataUrl.length;
+    let h1=0x811c9dc5,h2=0x01000193;
+    const mix=ch=>{h1^=ch;h1=Math.imul(h1,0x01000193)>>>0;h2^=(ch+31);h2=Math.imul(h2,0x85ebca6b)>>>0;};
+    mix(len&0xff);mix((len>>>8)&0xff);mix((len>>>16)&0xff);mix((len>>>24)&0xff);
+    const slices=16,win=96;
+    for(let s=0;s<slices;s++){
+      const start=Math.min(Math.max(0,len-win),Math.floor((len*s)/slices));
+      const end=Math.min(len,start+win);
+      for(let i=start;i<end;i++)mix(dataUrl.charCodeAt(i));
+    }
+    const tail=Math.max(0,len-128);
+    for(let i=tail;i<len;i++)mix(dataUrl.charCodeAt(i));
+    return `${len}:${h1.toString(16)}:${h2.toString(16)}`;
+  },
+  transformSig(e){
+    const tf=Array.isArray(e.backgroundTransform)?e.backgroundTransform.map(v=>Number(v).toFixed(6)).join(','):'none';
+    return `${e.doc?.width||0}x${e.doc?.height||0}|t${e.backgroundTurns||0}|${tf}`;
+  },
+  overlappingEraseTexts(e,rect){
+    if(!window.DraftTexts||!Array.isArray(e.doc?.texts)||!e.doc.texts.length)return [];
+    const out=[];
+    for(const t of e.doc.texts){
+      if(t.source!=='ocr'&&t.source!=='pdf')continue;
+      const b=DraftTexts.bounds(t);
+      if(!(b[2]<rect[0]||rect[2]<b[0]||b[3]<rect[1]||rect[3]<b[1]))out.push(t);
+    }
+    return out;
+  },
+  ocrSignature(e,rect){
+    const items=this.overlappingEraseTexts(e,rect);
+    if(!items.length)return '';
+    return items.map(t=>`${t.source}:${t.x.toFixed(1)},${t.y.toFixed(1)},${t.width.toFixed(1)},${t.height.toFixed(1)},${t.angle.toFixed(1)}`).join(';');
+  },
+  activePreset(){
+    return document.getElementById('drawingMode')?.value==='handdrawn'?'handdrawn':'standard';
+  },
+  hasUsableFullAiMaps(e,preset=this.activePreset()){
+    if(!e?.doc||!e.hasFullAiMaps)return false;
+    if(e.fullAiMapsPreset!==preset)return false;
+    if(e.backgroundTransform||(e.backgroundTurns||0)!==0)return false;
+    if(e.doc.width*e.doc.height>16000000)return false;
+    const curOcr=this.ocrSignature(e,[0,0,e.doc.width,e.doc.height]);
+    return curOcr===(e.fullAiMapsOcrSig||'');
+  },
+  isBoxProtected(box,protection){
+    if(!Array.isArray(protection)||!protection.length)return false;
+    return protection.some(p=>Array.isArray(p)&&p.length===4&&!(box[2]<p[0]||p[2]<box[0]||box[3]<p[1]||p[3]<box[1]));
+  },
+  probeDarkLines(e){
+    const probe=document.createElement('canvas');probe.width=probe.height=32;
+    const pc=probe.getContext('2d');pc.fillStyle='white';pc.fillRect(0,0,32,32);pc.drawImage(e.background,0,0,32,32);
+    const sample=pc.getImageData(0,0,32,32).data,levels=new Uint8Array(1024);
+    for(let i=0,p=0;i<levels.length;i++,p+=4)levels[i]=(sample[p]*77+sample[p+1]*150+sample[p+2]*29)>>8;
+    levels.sort();
+    probe.width=probe.height=0;
+    return levels[512]>=115;
+  },
+  _cacheGet(key){
+    const entry=this._localAiCache.get(key);
+    if(!entry)return null;
+    this._localAiCache.delete(key);
+    this._localAiCache.set(key,entry);
+    return entry;
+  },
+  _cachePut(key,ink,curve,junction=null){
+    const byteSize=(ink?.byteLength||0)+(curve?.byteLength||0)+(junction?.byteLength||0);
+    if(byteSize<=0||byteSize>this.MAX_LOCAL_AI_CACHE_BYTES)return;
+    const prev=this._localAiCache.get(key);
+    if(prev){
+      this._localAiCacheBytes=Math.max(0,this._localAiCacheBytes-prev.byteSize);
+      this._localAiCache.delete(key);
+    }
+    while(this._localAiCache.size>=this.MAX_LOCAL_AI_CACHE_ENTRIES||(this._localAiCacheBytes+byteSize>this.MAX_LOCAL_AI_CACHE_BYTES&&this._localAiCache.size>0)){
+      const oldestKey=this._localAiCache.keys().next().value;
+      const oldest=this._localAiCache.get(oldestKey);
+      this._localAiCache.delete(oldestKey);
+      if(oldest)this._localAiCacheBytes=Math.max(0,this._localAiCacheBytes-oldest.byteSize);
+    }
+    this._localAiCache.set(key,{ink,curve,junction,byteSize});
+    this._localAiCacheBytes+=byteSize;
+  },
   sampleUnderlays(e,boxes){
     if(!e.background||!e.doc||!boxes.length)return null;
     try{
@@ -272,21 +388,186 @@ window.DraftPartialRepair={
       });
       const totalPx=crops.reduce((s,c)=>s+Math.max(0,c.w)*Math.max(0,c.h),0);
       if(totalPx<=0||totalPx>4000000)return null;
-      const probe=document.createElement('canvas');probe.width=probe.height=32;
-      const pc=probe.getContext('2d');pc.fillStyle='white';pc.fillRect(0,0,32,32);pc.drawImage(e.background,0,0,32,32);
-      const sample=pc.getImageData(0,0,32,32).data,levels=new Uint8Array(1024);
-      for(let i=0,p=0;i<levels.length;i++,p+=4)levels[i]=(sample[p]*77+sample[p+1]*150+sample[p+2]*29)>>8;
-      levels.sort();const darkLines=levels[512]>=115;
+      const darkLines=this.probeDarkLines(e);
       return crops.map(c=>{
         if(c.w<3||c.h<3)return null;
         const cv=document.createElement('canvas');cv.width=c.w;cv.height=c.h;
-        const ctx=cv.getContext('2d');ctx.fillStyle=darkLines?'white':'black';ctx.fillRect(0,0,c.w,c.h);
-        ctx.translate(-c.ox,-c.oy);DraftRotation.drawBackground(e,ctx);
-        const rgba=ctx.getImageData(0,0,c.w,c.h).data,gray=new Uint8Array(c.w*c.h);
-        for(let i=0,p=0;i<gray.length;i++,p+=4)gray[i]=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;
-        return {ox:c.ox,oy:c.oy,w:c.w,h:c.h,darkLines,bytes:gray};
+        try{
+          const ctx=cv.getContext('2d');ctx.fillStyle=darkLines?'white':'black';ctx.fillRect(0,0,c.w,c.h);
+          ctx.translate(-c.ox,-c.oy);DraftRotation.drawBackground(e,ctx);
+          const rgba=ctx.getImageData(0,0,c.w,c.h).data,gray=new Uint8Array(c.w*c.h);
+          for(let i=0,p=0;i<gray.length;i++,p+=4)gray[i]=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;
+          return {ox:c.ox,oy:c.oy,w:c.w,h:c.h,darkLines,bytes:gray};
+        }finally{cv.width=cv.height=0;}
       });
     }catch(_){return null;}
+  },
+  async sampleUnderlaysWithLocalAi(e,boxes,protection,{cancelled,includeJunction=false,onProgress=null}){
+    const t0=performance.now();
+    const preset=this.activePreset();
+    const aiInfo={
+      source:'none',
+      preset,
+      boxesTotal:boxes.length,
+      inferredBoxes:0,
+      cacheHits:0,
+      cacheMisses:0,
+      protectedSkipped:0,
+      attemptedPixels:0,
+      inferredPixels:0,
+      processedTilePixels:0,
+      elapsedMs:0,
+      fallbackReason:null,
+      cacheEntries:this._localAiCache.size,
+      cacheBytes:this._localAiCacheBytes
+    };
+    const underlayPatches=this.sampleUnderlays(e,boxes);
+    if(!underlayPatches){
+      if(e.background&&e.doc&&boxes.length){
+        aiInfo.fallbackReason='指定範囲が上限（400万画素）を超えたため、局所AI判定を省略して従来判定を行いました。';
+      }
+      aiInfo.elapsedMs=Math.round(performance.now()-t0);
+      return {underlayPatches:null,useStoredAiMaps:false,aiInfo,cancelled:false};
+    }
+    if(!includeJunction&&this.hasUsableFullAiMaps(e,preset)){
+      aiInfo.source='full_cached';
+      aiInfo.elapsedMs=Math.round(performance.now()-t0);
+      return {underlayPatches,useStoredAiMaps:true,aiInfo,cancelled:false};
+    }
+    const eligibleCount=boxes.reduce((n,b,i)=>n+(underlayPatches[i]&&!this.isBoxProtected(b,protection)?1:0),0);
+    if(!eligibleCount){
+      aiInfo.protectedSkipped=boxes.length;
+      aiInfo.elapsedMs=Math.round(performance.now()-t0);
+      return {underlayPatches,useStoredAiMaps:false,aiInfo,cancelled:false};
+    }
+    if(!window.DraftPreprocessMl?.restoreGray){
+      aiInfo.fallbackReason='高精度AI推論モジュールが利用できないため、元画像のみで判定しました。';
+      aiInfo.elapsedMs=Math.round(performance.now()-t0);
+      return {underlayPatches,useStoredAiMaps:false,aiInfo,cancelled:false};
+    }
+    const bgFp=this.bgFingerprint(e.backgroundData);
+    const tfSig=this.transformSig(e);
+    const docToken=e.docToken||0;
+    const sources=new Set();
+    for(let i=0;i<boxes.length;i++){
+      if(cancelled())return {underlayPatches:null,useStoredAiMaps:false,aiInfo,cancelled:true};
+      const patch=underlayPatches[i];
+      if(!patch)continue;
+      if(this.isBoxProtected(boxes[i],protection)){
+        aiInfo.protectedSkipped++;
+        continue;
+      }
+      const ix0=Math.max(0,patch.ox-this.LOCAL_AI_PAD);
+      const iy0=Math.max(0,patch.oy-this.LOCAL_AI_PAD);
+      const ix1=Math.min(e.doc.width,patch.ox+patch.w+this.LOCAL_AI_PAD);
+      const iy1=Math.min(e.doc.height,patch.oy+patch.h+this.LOCAL_AI_PAD);
+      const iw=ix1-ix0,ih=iy1-iy0;
+      const padPx=iw*ih;
+      if(iw<3||ih<3||padPx<=0)continue;
+      const ocrSig=this.ocrSignature(e,[ix0,iy0,ix1,iy1]);
+      const cacheKey=[docToken,bgFp,tfSig,preset,includeJunction?1:0,patch.darkLines?1:0,`${patch.ox},${patch.oy},${patch.w},${patch.h}`,`${ix0},${iy0},${iw},${ih}`,ocrSig].join('::');
+      const cached=this._cacheGet(cacheKey);
+      if(cached&&cached.ink&&cached.ink.length===patch.w*patch.h){
+        patch.aiInkBytes=cached.ink;
+        if(cached.curve&&cached.curve.length===patch.w*patch.h)patch.aiCurveBytes=cached.curve;
+        if(cached.junction&&cached.junction.length===patch.w*patch.h)patch.aiJunctionBytes=cached.junction;
+        patch.aiSource='local_cache';
+        aiInfo.cacheHits++;
+        sources.add('local_cache');
+        continue;
+      }
+      if(padPx>this.MAX_LOCAL_AI_BOX_PIXELS){
+        aiInfo.fallbackReason=`指定範囲が局所AI推論の上限（${Math.round(this.MAX_LOCAL_AI_BOX_PIXELS/10000)}万画素）を超えたため、元画像のみで判定しました。`;
+        continue;
+      }
+      if(aiInfo.attemptedPixels+padPx>this.MAX_LOCAL_AI_TOTAL_PIXELS){
+        aiInfo.fallbackReason=`複数範囲の合計推論画素数が上限（${Math.round(this.MAX_LOCAL_AI_TOTAL_PIXELS/10000)}万画素）を超えたため、残りの範囲は元画像のみで判定しました。`;
+        break;
+      }
+      // Charge before rendering or inference: failed retries also consume the per-command budget.
+      aiInfo.attemptedPixels+=padPx;
+      let padCv=document.createElement('canvas');padCv.width=iw;padCv.height=ih;
+      try{
+        const pctx=padCv.getContext('2d');
+        pctx.fillStyle=patch.darkLines?'white':'black';
+        pctx.fillRect(0,0,iw,ih);
+        pctx.translate(-ix0,-iy0);
+        DraftRotation.drawBackground(e,pctx);
+        if(patch.darkLines&&ocrSig&&window.DraftJapaneseOcr?.eraseRecognized){
+          const shifted=this.overlappingEraseTexts(e,[ix0,iy0,ix1,iy1]).map(t=>({...t,x:t.x-ix0,y:t.y-iy0}));
+          if(shifted.length){
+            const erased=DraftJapaneseOcr.eraseRecognized(padCv,shifted);
+            padCv.width=padCv.height=0;
+            padCv=erased;
+          }
+        }
+        const rgba=padCv.getContext('2d').getImageData(0,0,iw,ih).data;
+        const padGray=new Uint8Array(padPx);
+        for(let k=0,p=0;k<padPx;k++,p+=4)padGray[k]=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;
+        padCv.width=padCv.height=0;
+        padCv=null;
+        const boxLabel=boxes.length>1?`部分修復（${i+1}/${boxes.length}範囲）：指定範囲のAI判定を計算中…`:'部分修復：指定範囲のAI判定を計算中…';
+        const statusEl=document.getElementById('status');
+        const showProgress=()=>{
+          if(cancelled())return;
+          if(onProgress)onProgress(i+1,boxes.length);
+          else{e.partialRepairStatus=boxLabel;if(statusEl)statusEl.textContent=boxLabel;}
+        };
+        showProgress();
+        this._activeLocalAi++;
+        let aiRes;
+        try{
+          aiRes=await DraftPreprocessMl.restoreGray(padGray,iw,ih,{
+            preset,
+            invertedInput:!patch.darkLines,
+            mapsOnly:true,
+            includeJunction,
+            cancelled,
+            progress:showProgress
+          });
+        }finally{
+          this._activeLocalAi=Math.max(0,this._activeLocalAi-1);
+        }
+        if(cancelled())return {underlayPatches:null,useStoredAiMaps:false,aiInfo,cancelled:true};
+        if(!aiRes?.inkProbU8||aiRes.inkProbU8.length!==padPx){
+          aiInfo.fallbackReason='局所AI推論の出力形式が不一致のため、元画像のみで判定しました。';
+          continue;
+        }
+        const dx=patch.ox-ix0,dy=patch.oy-iy0;
+        const targetPx=patch.w*patch.h;
+        const inkCrop=new Uint8Array(targetPx);
+        const hasCurve=!!(aiRes.curveU8&&aiRes.curveU8.length===padPx);
+        const curveCrop=hasCurve?new Uint8Array(targetPx):null;
+        const juncCrop=includeJunction&&aiRes.juncU8?.length===padPx?new Uint8Array(targetPx):null;
+        for(let r=0;r<patch.h;r++){
+          const srcOff=(dy+r)*iw+dx,dstOff=r*patch.w;
+          inkCrop.set(aiRes.inkProbU8.subarray(srcOff,srcOff+patch.w),dstOff);
+          if(curveCrop)curveCrop.set(aiRes.curveU8.subarray(srcOff,srcOff+patch.w),dstOff);
+          if(juncCrop)juncCrop.set(aiRes.juncU8.subarray(srcOff,srcOff+patch.w),dstOff);
+        }
+        this._cachePut(cacheKey,inkCrop,curveCrop,juncCrop);
+        patch.aiInkBytes=inkCrop;
+        if(curveCrop)patch.aiCurveBytes=curveCrop;
+        if(juncCrop)patch.aiJunctionBytes=juncCrop;
+        patch.aiSource='local_recomputed';
+        aiInfo.inferredBoxes++;
+        aiInfo.cacheMisses++;
+        aiInfo.inferredPixels+=padPx;
+        aiInfo.processedTilePixels+=Number(aiRes.processedPixels||padPx);
+        sources.add('local_recomputed');
+      }catch(err){
+        if(padCv){padCv.width=padCv.height=0;padCv=null;}
+        if(cancelled())return {underlayPatches:null,useStoredAiMaps:false,aiInfo,cancelled:true};
+        const msg=String(err?.message||err||'不明なエラー');
+        aiInfo.fallbackReason=`局所AI推論に失敗したため元画像のみで判定しました（${msg}）`;
+        console.warn('[DraftPartialRepair] Local AI fallback:',err);
+      }
+    }
+    aiInfo.source=sources.size?[...sources].sort().join(','):(aiInfo.fallbackReason?'fallback_raw':'none');
+    aiInfo.elapsedMs=Math.round(performance.now()-t0);
+    aiInfo.cacheEntries=this._localAiCache.size;
+    aiInfo.cacheBytes=this._localAiCacheBytes;
+    return {underlayPatches,useStoredAiMaps:false,aiInfo,cancelled:false};
   },
   init(e){
     this.reset(e,true);
@@ -374,24 +655,56 @@ window.DraftPartialRepair={
       :'範囲を指定しました。「一括修復（消去＋接続）」または「範囲内を消去・候補を出す」を実行できます。';
     e.update();e.draw();
   },
-  prepare(e,{autoApply=false}={}){
+  async prepare(e,{autoApply=false}={}){
     const boxes=this.boxesOf(e);
     if(e.busy||!e.doc||!boxes.length)return;
-    e.partialRepairBoxes=boxes.map(b=>b.slice());
-    e.partialRepairBox=boxes.at(-1).slice();
+    const boxCopies=boxes.map(b=>b.slice());
+    e.partialRepairBoxes=boxCopies;
+    e.partialRepairBox=boxCopies.at(-1).slice();
     if(e.mode!=='partialRepair')e.setMode('partialRepair');
     const extended=document.getElementById('partialProposalMode')?.value==='extended';
-    e.partialRepairStatus=autoApply
-      ?(boxes.length>1?`${boxes.length}範囲の消去と候補接続を一括実行しています…`:'範囲内の消去と候補接続を一括実行しています…')
-      :(boxes.length>1?`${boxes.length}範囲内の線と接続候補を調べています…`:'範囲内の線と、外側からの接続候補を調べています…');
+    const protection=document.getElementById('partialKeepProtected').checked?(e.protection||[]).map(b=>b.slice()):[];
     const label=autoApply
-      ?(boxes.length>1?`部分修復：${boxes.length}範囲を一括修復`:'部分修復：一括修復')
-      :(boxes.length>1?`部分修復：${boxes.length}範囲内消去`:'部分修復：範囲内消去');
-    const underlayPatches=this.sampleUnderlays(e,boxes);
-    e.send({kind:'partialRepair',label,box:boxes.at(-1).slice(),boxes:boxes.map(b=>b.slice()),
+      ?(boxCopies.length>1?`部分修復：${boxCopies.length}範囲を一括修復`:'部分修復：一括修復')
+      :(boxCopies.length>1?`部分修復：${boxCopies.length}範囲内消去`:'部分修復：範囲内消去');
+    const reqToken=++this._requestSeq;
+    const startDoc=e.doc,startRev=e.revision,startToken=e.docToken;
+    const cancelled=()=>reqToken!==this._requestSeq||e.doc!==startDoc||e.revision!==startRev||e.docToken!==startToken;
+    e._partialRepairFallbackNote=null;
+    const mayRunLocalAi=!!e.background&&!this.hasUsableFullAiMaps(e)&&boxCopies.some(b=>!this.isBoxProtected(b,protection));
+    if(mayRunLocalAi){
+      this._localAiBusy=true;
+      e.partialRepairStatus='指定範囲の局所AI判定を準備しています…';
+      e.setBusy(true);
+    }
+    let aiResult;
+    try{
+      aiResult=await this.sampleUnderlaysWithLocalAi(e,boxCopies,protection,{cancelled});
+    }catch(err){
+      if(reqToken===this._requestSeq)this._localAiBusy=false;
+      if(!cancelled()){
+        const msg=String(err?.message||err||'不明なエラー');
+        aiResult={underlayPatches:this.sampleUnderlays(e,boxCopies),useStoredAiMaps:false,aiInfo:{source:'fallback_raw',fallbackReason:`局所AI推論に失敗したため元画像のみで判定しました（${msg}）`},cancelled:false};
+      }else{
+        return;
+      }
+    }
+    if(reqToken===this._requestSeq)this._localAiBusy=false;
+    if(cancelled())return;
+    if(aiResult.cancelled){
+      if(mayRunLocalAi&&window.probeState?.ready&&!window.DraftRuntime?.failed)e.setBusy(false);
+      return;
+    }
+    e.partialRepairAiInfo=aiResult.aiInfo;
+    e._partialRepairFallbackNote=aiResult.aiInfo?.fallbackReason||null;
+    e.partialRepairStatus=autoApply
+      ?(boxCopies.length>1?`${boxCopies.length}範囲の消去と候補接続を一括実行しています…`:'範囲内の消去と候補接続を一括実行しています…')
+      :(boxCopies.length>1?`${boxCopies.length}範囲内の線と接続候補を調べています…`:'範囲内の線と、外側からの接続候補を調べています…');
+    e.send({kind:'partialRepair',label,box:boxCopies.at(-1).slice(),boxes:boxCopies.map(b=>b.slice()),
       autoApply:!!autoApply,includeCorners:extended,includeArcs:extended,ignoreAiLayer:true,
-      ...(underlayPatches?{underlayPatches}:{}),
-      protection:document.getElementById('partialKeepProtected').checked?(e.protection||[]).map(b=>b.slice()):[]});
+      useStoredAiMaps:!!aiResult.useStoredAiMaps,
+      ...(aiResult.underlayPatches?{underlayPatches:aiResult.underlayPatches}:{}),
+      protection});
   },
   applyAll(e){
     if(e.busy||!e.doc)return;
@@ -486,6 +799,9 @@ window.DraftPartialRepair={
     }
     if(ambiguous&&payload.phase!=='batchApplied'&&payload.phase!=='appliedAll')e.partialRepairStatus+=' 接続先が複数ある候補は、下絵と照合して選んでください。';
     if(clipped)e.partialRepairStatus+=' 候補数を制限しています。必要なら範囲を小さく指定してください。';
+    const fallbackNote=e._partialRepairFallbackNote;
+    e._partialRepairFallbackNote=null;
+    if(fallbackNote)e.partialRepairStatus+=` ${fallbackNote}`;
     this.update(e);e.draw();
     document.getElementById('status').textContent=e.partialRepairStatus;
     e.canvas.focus({preventScroll:true});

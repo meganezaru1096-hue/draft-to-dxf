@@ -26,12 +26,12 @@
     ['doubleClick','ダブルクリック選択',['doubleClickGap','doubleClickWidth','doubleClickAngle']],
     ['measurement','縮尺設定',['calibrationMethod']],
     ['snapping','吸着',['drawSnap','endpointSnap','cutSnap','measureSnap','snapMidpoint','snapCenter']],
-    ['inspection','点検の判定基準',['shortThreshold','gapThreshold','overlapTolerance','isolationDistance','inspectGaps','inspectJunctions','inspectContinuity','inspectOverlap','inspectIsolated']]
+    ['inspection','点検の判定基準',['shortThreshold','gapThreshold','overlapTolerance','isolationDistance','inspectRectClosure','inspectGaps','inspectJunctions','inspectContinuity','inspectOverlap','inspectIsolated']]
   ];
   const controls=sections.flatMap(s=>s[2]);
   const doubleClickLegacyFields=[['doubleClickGap','repairGap'],['doubleClickWidth','repairOffset'],['doubleClickAngle','repairAngle']];
   // Keep operation parameters and drawing dimensions separate from preferences.
-  const savedControls=new Set([...controls,'drawingMode','pdfDpi','pdfInputMode','textMode','showOriginal','opacity','drawAxis','boxSelection','partialProposalMode','partialMultiBox','dxfLayerMode']);
+  const savedControls=new Set([...controls,'drawingMode','deskewMode','pdfDpi','pdfInputMode','textMode','showOriginal','opacity','drawAxis','boxSelection','partialProposalMode','partialMultiBox','dxfLayerMode']);
   const defaults=Object.fromEntries([...savedControls].map(id=>[id,$(id).type==='checkbox'?$(id).checked:$(id).value]));
   const defaultKeys=Object.fromEntries(actions.map(([id,,key])=>[id,key]));
   const storageKey='draft-to-dxf-settings-v1';let keys={...defaultKeys},values={...defaults},storageError='',restoredRecord=null,savedAt=0,revision=0,applying=false;
@@ -138,6 +138,7 @@
     if(file.size>100000)throw Error('設定ファイルは100KB以下で指定してください。');const data=JSON.parse(await file.text());
     const importedKeys=completeKeys(data?.keys,(data?.keyDefaultsVersion||1)<2),importedValues={...data?.values};
     if(!Object.hasOwn(importedValues,'calibrationMethod'))importedValues.calibrationMethod=defaults.calibrationMethod;
+    if(!Object.hasOwn(importedValues,'inspectRectClosure'))importedValues.inspectRectClosure=defaults.inspectRectClosure;
     for(const [id,legacy] of doubleClickLegacyFields)if(!Object.hasOwn(importedValues,id))importedValues[id]=validValue(legacy,importedValues[legacy])?importedValues[legacy]:defaults[id];
     for(const id of savedControls)if(!controls.includes(id)&&!Object.hasOwn(importedValues,id))importedValues[id]=values[id];
     if(data?.format!=='draft-to-dxf-settings'||data.version!==1||!data.values||![...savedControls].every(id=>validValue(id,importedValues[id]))||!importedKeys)throw Error('対応していない、不正な値またはキー重複を含む設定ファイルです。');

@@ -6,6 +6,7 @@ window.DraftEditor = class {
     this.view={scale:1,x:0,y:0};this.background=null;this.drag=null;this.undo=false;this.redo=false;this.anchors=new Map();
     this.comparing=false;this.baseline=null;this.overlayBaseline=false;this.hideVectors=false;
     this.hoverKey=null;this.editSeq=0;this._drawFrame=0;this.moveSnap=null;
+    this.docToken=0;this.hasFullAiMaps=false;this.fullAiMapsPreset=null;this.fullAiMapsOcrSig='';
     document.getElementById('compareBefore').onclick=()=>{if(this.processing||this.pendingPreview||!this.doc)return;this.comparing=!this.comparing;this.drag=null;this.setMode('select');};
     DraftMeasure.init(this);DraftDraw.init(this);DraftEndpoint.init(this);DraftExtend.init(this);DraftCut.init(this);DraftWorkflow.init(this);window.DraftPartialRepair?.init(this);DraftInspect.init(this);this.attach();new ResizeObserver(()=>this.draw()).observe(canvas);
   }
@@ -13,14 +14,19 @@ window.DraftEditor = class {
     if(this._drawFrame)return;
     this._drawFrame=requestAnimationFrame(()=>{this._drawFrame=0;this.draw();});
   }
-  setDocument(r,{background=null,dpi=300,name='drawing',dirty=true,calibration=null,baselineLabel='変換直後',baselinePaths=null,protection=[],backgroundTurns=0,baselineTurns=0,backgroundTransform=null,baselineTransform=null}={}){
+  setDocument(r,{background=null,dpi=300,name='drawing',dirty=true,calibration=null,baselineLabel='変換直後',baselinePaths=null,protection=[],backgroundTurns=0,baselineTurns=0,backgroundTransform=null,baselineTransform=null,sourceSize=null}={}){
+    this.docToken=(this.docToken||0)+1;
+    this.hasFullAiMaps=false;this.fullAiMapsPreset=null;this.fullAiMapsOcrSig='';
+    window.DraftPartialRepair?.clearLocalAiCache?.();
     window.DraftPartialRepair?.reset(this,true);
     this.drag=null;this.pendingMove=null;this.comparing=false;this.saveRequested=false;this.baseline=structuredClone(DraftPaths.normalize(baselinePaths||r.paths));this.baselineLabel=baselineLabel;
     this.pendingPreview=null;this.regionBox=null;this.protection=DraftWorkflow.validate(protection);this.protectionUndo=[];this.protectionRedo=[];this.revision=0;this.lastRequest=null;this.arcRef=null;
     this.rotationUndo=[];this.rotationRedo=[];this.pendingRotationMeta=null;this.backgroundTurns=backgroundTurns;this.baselineTurns=baselineTurns;
     this.backgroundTransform=backgroundTransform;this.baselineTransform=baselineTransform;
+    this.sourceSize=DraftRotation.resolveSourceSize({width:r.width,height:r.height,background,backgroundTurns,baselineTurns,backgroundTransform,baselineTransform,sourceSize});
     DraftMeasure.reset(this,calibration);
     DraftInspect.reset(this);
+    DraftInspect.resetDiff?.(this);
     DraftEndpoint.reset(this);
     DraftExtend.reset(this);this.stopBrush();this.cyclePick=null;this.hoverKey=null;this.moveSnap=null;
     DraftCut.reset(this);
@@ -45,10 +51,18 @@ window.DraftEditor = class {
     DraftEndpoint.reset(this);DraftExtend.reset(this);DraftCut.reset(this);window.DraftBridgeProposals?.reset(this);
     this.drawPoints=[];this.drawHover=null;
     const resized=this.doc.width!==p.width||this.doc.height!==p.height;
+    const bgChanged=p.background!==this.backgroundData;
+    const rotChanged=(p.backgroundTurns??0)!==(this.backgroundTurns??0)||JSON.stringify(p.backgroundTransform??null)!==JSON.stringify(this.backgroundTransform??null);
+    if(resized||bgChanged||rotChanged){
+      this.docToken=(this.docToken||0)+1;
+      this.hasFullAiMaps=false;this.fullAiMapsPreset=null;this.fullAiMapsOcrSig='';
+      window.DraftPartialRepair?.clearLocalAiCache?.();
+    }
     this.doc={width:p.width,height:p.height,paths:DraftPaths.normalize(paths),texts:window.DraftTexts?DraftTexts.validate(p.texts):[]};this.baselineTexts=structuredClone(p.baselineTexts||this.doc.texts);
     this.name=p.name;this.dpi=p.dpi;
     this.backgroundTurns=p.backgroundTurns??0;this.baselineTurns=p.baselineTurns??0;
     this.backgroundTransform=p.backgroundTransform??null;this.baselineTransform=p.baselineTransform??null;
+    this.sourceSize=DraftRotation.resolveSourceSize(p);
     this.baseline=structuredClone(DraftPaths.normalize(p.baselinePaths||paths));
     this.baselineLabel=p.baselineLabel||this.baselineLabel;
     this.protection=DraftWorkflow.validate(p.protection);
@@ -58,8 +72,9 @@ window.DraftEditor = class {
     this.dirty=true;this.editSeq=(this.editSeq||0)+1;
     if(p.background!==this.backgroundData){
       this.backgroundData=p.background;this.background=null;
-      if(p.background){const image=new Image();image.onload=()=>{if(this.backgroundData===p.background){this.background=image;this.draw();}};image.src=p.background;}
+      if(p.background){const image=new Image();image.onload=()=>{if(this.backgroundData===p.background){this.background=image;this.update();this.draw();}};image.src=p.background;}
     }
+    DraftInspect.resetDiff?.(this,'図面が変更されたため差分候補をクリアしました。「原図との差分を検出」で再検出してください。');
     if(DraftInspect.refreshAfterEdit)DraftInspect.refreshAfterEdit(this);
     else DraftInspect.reset(this);
     if(resized)this.fit();
@@ -75,6 +90,7 @@ window.DraftEditor = class {
     this.selected=new Set((response.selected||[]).map(ref=>ref.join(':')));
     this.anchors.clear();this.drawPoints=[];this.drawHover=null;this.arcRef=null;
     this.dirty=true;this.editSeq=(this.editSeq||0)+1;
+    DraftInspect.resetDiff?.(this,'図面を編集したため差分候補をクリアしました。「原図との差分を検出」で再検出してください。');
     if(DraftInspect.refreshAfterEdit)DraftInspect.refreshAfterEdit(this);
     else DraftInspect.reset(this,'図面を編集しました。候補を再検出してください。');
     this.setBusy(false);
@@ -95,7 +111,7 @@ window.DraftEditor = class {
   update(){
     const compare=document.getElementById('compareBefore');compare.disabled=!!this.processing||!!this.pendingPreview||!this.doc;compare.textContent=this.comparing?'編集後に戻る':'修正前を比較';compare.setAttribute('aria-pressed',String(!!this.comparing));compare.classList.toggle('active-tool',!!this.comparing);
     document.getElementById('comparisonState').textContent=this.comparing?`修正前：${this.baselineLabel}（閲覧のみ）`:'編集後を表示';
-    for(const id of ['input','convert','dpi','drawingMode','pdfPage','pdfDpi','textMode'])document.getElementById(id).disabled=this.busy||!window.probeState.ready;
+    for(const id of ['input','convert','dpi','drawingMode','deskewMode','pdfPage','pdfDpi','textMode'])document.getElementById(id).disabled=this.busy||!window.probeState.ready;
     for(const id of ['mode','tolerance'])document.getElementById(id).disabled=this.busy||!this.doc;
     DraftMeasure.update(this);
     DraftDraw.update(this);
@@ -120,7 +136,8 @@ window.DraftEditor = class {
     document.getElementById('lineStyle').disabled=this.busy;
     const styles=new Set([...this.selected].map(key=>{const [p]=key.split(':').map(Number);return this.doc?.paths[p]?.line_style||'solid';}));
     document.getElementById('selectedLineStyle').textContent=styles.size>1?'選択：複数の線種が混在':styles.size?'選択：'+DraftLineStyle.get({line_style:[...styles][0]}).label:'';
-    document.getElementById('delete').disabled=noSelection;
+    const staleBatch=!!window.DraftInspect?.isStaleBatch?.(this);
+    document.getElementById('delete').disabled=noSelection||staleBatch;
     for(const id of ['merge','align'])document.getElementById(id).disabled=noSelection||hasEllipse;
     for(const id of ['horizontal','vertical','corner'])document.getElementById(id).disabled=noSelection||!onlyLines||(id==='corner'&&types.length!==2);
     document.getElementById('linearize').disabled=this.busy||hasEllipse||!types.includes('arc');
@@ -135,6 +152,7 @@ window.DraftEditor = class {
     if(window.DraftLayout)DraftLayout.update(this);
     if(window.DraftWorkbench)DraftWorkbench.update(this);
     if(window.DraftSettings)DraftSettings.update(this);
+    if(window.DraftTwoPointDeskew)DraftTwoPointDeskew.updateUi();
     if(window.DraftBackup)DraftBackup.schedule(this);
   }
   fit(){
@@ -273,7 +291,7 @@ window.DraftEditor = class {
       DraftEndpoint.draw(this,c);
       DraftExtend.draw(this,c);
       DraftCut.draw(this,c);
-      if(!this.drag?.move?.started&&!this.pendingMove)DraftInspect.draw(this,c);
+      if(!this.drag?.move?.started&&!this.pendingMove){DraftInspect.draw(this,c);DraftInspect.drawDiff?.(this,c);}
       DraftWorkflow.draw(this,c);
       window.DraftPartialRepair?.draw(this,c);
       window.DraftBridgeProposals?.draw(this,c);
@@ -432,7 +450,7 @@ window.DraftEditor = class {
     const prior=[...this.selected];
     const click=Math.hypot(end[0]-start[0],end[1]-start[1])<4;
     if(click&&!add&&!subtract&&!cycle&&window.DraftBridgeProposals?.pick(this,this.world(end)))return;
-    if(!add&&!subtract&&!(cycle&&click)){this.selected.clear();this.anchors.clear();}
+    if(!add&&!subtract&&!(cycle&&click)){this.selected.clear();this.anchors.clear();if(this.inspection)this.inspection.batch=null;}
     const a=this.world(start),b=this.world(end),box=[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.max(a[0],b[0]),Math.max(a[1],b[1])];
     const tol=7/this.view.scale;
     const index=DraftGeometry.spatialIndex(this.doc);
@@ -471,15 +489,17 @@ window.DraftEditor = class {
     }else{
       this.cyclePick=null;
       if(click&&best){
-        if(subtract||(add&&this.selected.has(best))){this.selected.delete(best);this.anchors.delete(best);}
+        if(subtract||(add&&this.selected.has(best))){this.selected.delete(best);this.anchors.delete(best);if(!this.selected.size&&this.inspection)this.inspection.batch=null;}
         else{this.selected.add(best);this.anchors.set(best,b);}
       }
     }
     this.update();this.draw();
   }
   edit(action){
-    if(this.busy||!this.doc||document.getElementById(action)?.disabled)return;
+    if(this.busy||!this.doc)return;
     if(['undo','redo'].includes(action)&&window.DraftHistory){DraftHistory.step(this,action==='undo'?-1:1);return;}
+    if(action==='delete'&&window.DraftInspect?.handleDelete?.(this))return;
+    if(document.getElementById(action)?.disabled)return;
     if(!['undo','redo','rotateCW','rotateCCW'].includes(action)&&!this.selected.size)return;
     const tolerance=action==='mergeArcs'?null:Number(document.getElementById('tolerance').value);
     if(['merge','align'].includes(action)&&(!Number.isFinite(tolerance)||tolerance<=0)){
@@ -497,9 +517,10 @@ window.DraftEditor = class {
     }catch(error){document.getElementById('status').textContent=error.message;return;}
     if(action==='mergeArcs')try{reference=DraftCircleReference.raster(this);}catch(_){/* Geometry restoration remains available if the underlay cannot be sampled. */}
     this.setBusy(true);
-    this.send({kind:'edit',action,refs:[...this.selected].map(key=>key.split(':').map(Number)),anchors:Object.fromEntries(this.anchors),tolerance,relaxed:action==='mergeArcs',width:this.doc.width,height:this.doc.height,...reference});
+    const rotatedFrame=['rotateCW','rotateCCW'].includes(action)&&DraftRotation.isRotatedFrame(this);
+    this.send({kind:'edit',action,refs:[...this.selected].map(key=>key.split(':').map(Number)),anchors:Object.fromEntries(this.anchors),tolerance,relaxed:action==='mergeArcs',width:this.doc.width,height:this.doc.height,...(rotatedFrame?{rotatedFrame:true}:{}),...reference});
   }
-  project(){return {format:'draft-to-dxf-project',version:1,width:this.doc.width,height:this.doc.height,dpi:Number(document.getElementById('dpi').value),name:this.name,paths:this.doc.paths,texts:this.doc.texts||[],baselineTexts:this.baselineTexts||[],background:this.backgroundData,backgroundTurns:this.backgroundTurns,baselineTurns:this.baselineTurns,...(this.backgroundTransform&&{backgroundTransform:this.backgroundTransform}),...(this.baselineTransform&&{baselineTransform:this.baselineTransform}),calibration:this.calibration,protection:this.protection,baselinePaths:this.baseline,baselineLabel:this.baselineLabel};}
+  project(){return {format:'draft-to-dxf-project',version:1,width:this.doc.width,height:this.doc.height,dpi:Number(document.getElementById('dpi').value),name:this.name,paths:this.doc.paths,texts:this.doc.texts||[],baselineTexts:this.baselineTexts||[],background:this.backgroundData,backgroundTurns:this.backgroundTurns,baselineTurns:this.baselineTurns,...(this.backgroundTransform&&{backgroundTransform:this.backgroundTransform}),...(this.baselineTransform&&{baselineTransform:this.baselineTransform}),...(this.sourceSize&&{sourceSize:this.sourceSize.slice()}),calibration:this.calibration,protection:this.protection,baselinePaths:this.baseline,baselineLabel:this.baselineLabel};}
   attach(){
     const canvas=this.canvas;
     canvas.addEventListener('contextmenu',e=>e.preventDefault());

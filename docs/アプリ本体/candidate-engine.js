@@ -2,18 +2,30 @@
 window.DraftCandidateEngine={
   collect(paths,options){
     const G=DraftGeometry,o={threshold:5,gapThreshold:0,overlaps:false,overlapTolerance:.25,isolated:false,isolationDistance:3,junctions:false,endpointGaps:true,continuity:false,maxChecks:2000000,...options};
-    const result={items:[],buckets:{short:[],duplicate:[],overlap:[],isolated:[],gap:[],junction:[]},deletionRefs:{short:[],duplicate:[],isolated:[]},short:0,duplicate:0,overlap:0,isolated:0,gap:0,junction:0,gapIncomplete:false,incomplete:false,index:-1,checks:0};
+    const result={items:[],buckets:{short:[],duplicate:[],overlap:[],isolated:[],gap:[],junction:[]},deletionRefs:{short:[],duplicate:[],isolated:[]},duplicateKeepers:new Set(),short:0,duplicate:0,overlap:0,isolated:0,gap:0,junction:0,gapIncomplete:false,incomplete:false,index:-1,checks:0};
     // The list is capped for rendering, not for an explicit batch selection.
     const add=item=>{result[item.kind]++;if(result.items.length<500)result.items.push(item);if(result.buckets[item.kind].length<500)result.buckets[item.kind].push(item);if(result.deletionRefs[item.kind])result.deletionRefs[item.kind].push(item.ref);};
     const group=()=> 'geometry';
+    const layerOf=p=>(typeof p.layer==='string'&&p.layer)?p.layer:'GEOMETRY';
+    const canonPt=pt=>[pt[0]===0?0:pt[0],pt[1]===0?0:pt[1]];
     const visible=()=>true;
     const eligible=()=>true;
     const segments=[],endpoints=[],counts=new Map(),seen=new Map();
     paths.forEach((p,pi)=>{if(!visible(p))return;p.segments.forEach((s,si)=>{
-      const ref=[pi,si],length=G.length(s),entry={s,ref,length,group:group(p),eligible:eligible(p),bounds:G.bounds(s),id:segments.length};segments.push(entry);
+      const ref=[pi,si],length=G.length(s),entry={s,ref,length,group:group(p),layer:layerOf(p),style:p.line_style||'solid',eligible:eligible(p),bounds:G.bounds(s),id:segments.length};segments.push(entry);
       if(entry.eligible){
         if(length<=o.threshold)add({kind:'short',ref,length});
-        if(s.type==='line'){entry.exact=JSON.stringify([entry.group,p.line_style||'solid',...[JSON.stringify(s.p0),JSON.stringify(s.p1)].sort()]);if(seen.has(entry.exact))add({kind:'duplicate',ref,reference:seen.get(entry.exact),length});else seen.set(entry.exact,ref);}
+        if(s.type==='line'){
+          const pA=canonPt(s.p0),pB=canonPt(s.p1);
+          const [e0,e1]=(pA[0]<pB[0]||(pA[0]===pB[0]&&pA[1]<=pB[1]))?[pA,pB]:[pB,pA];
+          entry.sameStyleEndpoints=JSON.stringify([entry.group,entry.style,e0[0],e0[1],e1[0],e1[1]]);
+          entry.exact=JSON.stringify([entry.layer,entry.style,e0[0],e0[1],e1[0],e1[1]]);
+          if(seen.has(entry.exact)){
+            const keeper=seen.get(entry.exact);
+            result.duplicateKeepers.add(keeper.join(':'));
+            add({kind:'duplicate',ref,reference:keeper,length});
+          }else seen.set(entry.exact,ref);
+        }
       }
       if(G.closed(s))return;
       for(const endpoint of [0,1]){const point=G.point(s,endpoint),key=JSON.stringify([entry.group,...point]);counts.set(key,(counts.get(key)||0)+1);endpoints.push({entry,endpoint,point,key,id:endpoints.length});}
@@ -36,7 +48,7 @@ window.DraftCandidateEngine={
         const nearby=query(expand(a.bounds,o.overlapTolerance));if(!nearby.complete)break;
         const u=a.s.p1.map((v,i)=>(v-a.s.p0[i])/a.length),dot=p=>(p[0]-a.s.p0[0])*u[0]+(p[1]-a.s.p0[1])*u[1],cross=p=>Math.abs((p[0]-a.s.p0[0])*u[1]-(p[1]-a.s.p0[1])*u[0]);
         for(const b of nearby.found){
-          if(b.id<=a.id||!b.eligible||a.group!==b.group||b.s.type!=='line'||b.length<=.01||a.exact===b.exact)continue;
+          if(b.id<=a.id||!b.eligible||a.group!==b.group||b.s.type!=='line'||b.length<=.01||a.sameStyleEndpoints===b.sameStyleEndpoints)continue;
           const v=b.s.p1.map((n,i)=>(n-b.s.p0[i])/b.length);
           if(Math.abs(u[0]*v[1]-u[1]*v[0])>Math.sin(.5*Math.PI/180)||Math.max(cross(b.s.p0),cross(b.s.p1))>o.overlapTolerance+1e-9)continue;
           const p=dot(b.s.p0),q=dot(b.s.p1),lo=Math.max(0,Math.min(p,q)),hi=Math.min(a.length,Math.max(p,q));

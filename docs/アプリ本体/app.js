@@ -11,24 +11,48 @@ let worker=new Worker(workerUrl),recovering=false,conversionToken=0,deskewSeq=0;
 const pendingDeskew=new Map();
 let pendingBridgeModel=null;
 function rejectPendingDeskew(reason){for(const entry of pendingDeskew.values())entry.reject(Error(reason));pendingDeskew.clear();}
-window.requestDraftBridgeProposals=({requestId,width,height,pixels,model})=>{
+window.requestDraftBridgeProposals=({requestId,width,height,pixels,channels=4,offset=null,ownBox=null,fullSize=null,model})=>{
   pendingBridgeModel=model;
-  worker.postMessage({kind:'bridgeProposals',requestId,width,height,pixels},[pixels]);
+  worker.postMessage({kind:'bridgeProposals',requestId,width,height,channels,pixels,offset,ownBox,fullSize},[pixels]);
 };
-function deskewCanvasInWorker(canvas,dpi,noise,token){
+window.requestDraftDiffInspect=(msg)=>{
+  const transfer=msg.pixels instanceof ArrayBuffer?[msg.pixels]:[];
+  worker.postMessage({kind:'diffInspect',...msg},transfer);
+};
+window.requestDraftRectClosure=(msg)=>{
+  const transfer=msg.pixels instanceof ArrayBuffer?[msg.pixels]:[];
+  worker.postMessage({kind:'rectClosure',...msg},transfer);
+};
+function deskewCanvasInWorker(canvas,dpi,noise,token,options={}){
+  const empty={angle:0,candidateAngle:0,status:'cancelled',reason:'cancelled',reasonJa:'',independentLines:0,clippedPixels:0};
   return new Promise((resolve,reject)=>{
-    if(token!==conversionToken){resolve(0);return;}
+    if(token!==conversionToken){resolve(empty);return;}
     const requestId=++deskewSeq;
     const ctx=canvas.getContext('2d'),imageData=ctx.getImageData(0,0,canvas.width,canvas.height);
     const buffer=imageData.data.buffer;
     pendingDeskew.set(requestId,{resolve:data=>{
-      if(token!==conversionToken){resolve(0);return;}
-      if(data.pixels&&Math.abs(data.angle)>=1e-3){
-        ctx.putImageData(new ImageData(new Uint8ClampedArray(data.pixels),data.width,data.height),0,0);
+      if(token!==conversionToken){resolve(empty);return;}
+      const angle=Number(data.angle)||0;
+      if(data.pixels&&Math.abs(angle)>=1e-3){
+        if(canvas.width!==data.width||canvas.height!==data.height){canvas.width=data.width;canvas.height=data.height;}
+        canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data.pixels),data.width,data.height),0,0);
       }
-      resolve(Number(data.angle)||0);
+      resolve({
+        angle,
+        candidateAngle:Number(data.candidateAngle)||0,
+        status:data.status||(Math.abs(angle)>=1e-3?'applied':'level'),
+        reason:data.reason||(Math.abs(angle)>=1e-3?'applied':'already_level'),
+        reasonJa:data.reasonJa||'',
+        independentLines:Number(data.independentLines)||0,
+        clippedPixels:Number(data.clippedPixels)||0
+      });
     },reject});
-    worker.postMessage({kind:'deskew',requestId,width:canvas.width,height:canvas.height,pixels:buffer,channels:4,dpi,noise},[buffer]);
+    const msg={kind:'deskew',requestId,width:canvas.width,height:canvas.height,pixels:buffer,channels:4,dpi,noise};
+    if(Number.isFinite(options.explicitAngle)){
+      msg.explicitAngle=options.explicitAngle;
+      msg.expandCanvas=!!options.expandCanvas;
+    }
+    worker.postMessage(msg,[buffer]);
   });
 }
 window.workerSource=null;window.workerRuntimeParts=null;window.workerAppParts=null;
@@ -47,7 +71,7 @@ const editor=window.draftEditor=new DraftEditor(document.getElementById('preview
   const transfer=[message.pixels,message.aiInkBytes,message.aiSkelBytes,message.aiOriginalBytes].filter(v=>v instanceof ArrayBuffer);
   worker.postMessage(message,[...new Set(transfer)]);
 });
-let pendingProject=null,nextMetadata=null;
+let pendingProject=null,nextMetadata=null,lastDeskewStatusNote='';
 const repairFields=['repairGap','repairOffset','repairAngle'];
 function syncRepairStrength(){const values=repairFields.map(id=>Number(document.getElementById(id).value));document.getElementById('repairStrength').value=Object.entries(DraftRepairPresets).find(([,preset])=>preset.every((v,i)=>v===values[i]))?.[0]||'custom';}
 for(const id of repairFields)for(const event of ['input','change'])document.getElementById(id).addEventListener(event,syncRepairStrength);
@@ -94,6 +118,10 @@ function bindWorker(){
     event.preventDefault();
     rejectPendingDeskew('処理エンジンが停止しました。');
     pendingBridgeModel=null;window.DraftBridgeProposals?.reset(editor);
+    window.DraftInspect?.cancelDiff?.(editor,{keepBusy:true});
+    window.DraftInspect?.cancelRectClosure?.(editor,{keepBusy:true});
+    window.DraftPartialRepair?.cancel?.(editor,{keepBusy:true});
+    editor.hasFullAiMaps=false;editor.fullAiMapsPreset=null;editor.fullAiMapsOcrSig='';
     editor.pendingTexts=null;window.DraftJapaneseOcr?.cancel();
     window.DraftRuntime.failed=true;
     DraftHistory.abort(editor);
@@ -116,11 +144,19 @@ function bindWorker(){
       window.DraftBridgeProposals?.receive(editor,data,model);
       return;
     }
+    if(data.kind==='diffInspect'){
+      window.DraftInspect?.receiveDiff?.(editor,data);
+      return;
+    }
+    if(data.kind==='rectClosure'){
+      window.DraftInspect?.receiveRectClosure?.(editor,data);
+      return;
+    }
     if(data.kind==='log')appendLog(data.text);
     if(data.kind==='progress')status.textContent=data.text;
     if(data.kind==='preview'){DraftWorkflow.showPreview(editor,data.response,data.label);status.textContent='編集を反映しています…';}
     if(data.kind==='error'){
-      nextMetadata=null;
+      nextMetadata=null;lastDeskewStatusNote='';
       if(window.DraftSession){DraftSession.pending=null;DraftSession.switching=null;DraftSession.pendingWorkspace=null;}
       DraftHistory.abort(editor);
       fail(data.text);
@@ -160,7 +196,8 @@ function bindWorker(){
           baselineLabel:p.baselinePaths?(p.baselineLabel||'保存した比較基準'):'編集データの読込時',
           baselinePaths:data.response.baselinePaths,protection:p.protection,
           backgroundTurns:p.backgroundTurns??0,baselineTurns:p.baselinePaths?(p.baselineTurns??0):0,
-          backgroundTransform:p.backgroundTransform,baselineTransform:p.baselinePaths?p.baselineTransform:null
+          backgroundTransform:p.backgroundTransform,baselineTransform:p.baselinePaths?p.baselineTransform:null,
+          sourceSize:(p.backgroundTransform||(p.baselinePaths&&p.baselineTransform))?(p.sourceSize??null):null
         });
         input.value='';document.getElementById('pageCount').textContent='';
         window.DraftSession?.restored(editor);
@@ -169,6 +206,7 @@ function bindWorker(){
         editor.acceptEdit(data.response);
       }
       setBusy(false);
+      lastDeskewStatusNote='';
       status.textContent=editLabel+'を反映しました。';
       if(data.response.partialRepair){
         window.DraftPartialRepair?.receive(editor,data.response.partialRepair);
@@ -181,19 +219,34 @@ function bindWorker(){
       recovering=false;window.DraftRuntime.failed=false;window.probeState.ready=true;
       window.DraftStartup?.finish();
       setBusy(false);
-      if(!window.probeState.errors.length)status.textContent=editor.doc?'準備完了':'図面を開いてください';
+      if(!window.probeState.errors.length)status.textContent=editor.doc?(lastDeskewStatusNote?`準備完了（${lastDeskewStatusNote}）`:'準備完了'):'図面を開いてください';
     }
     if(data.kind==='result'&&!recovering){
       const r=data.result;
       const meta=nextMetadata||{name:'test-drawing',dpi:300,dirty:false};nextMetadata=null;
-      r.texts=meta.texts||[];
+      let texts=meta.texts||[];
+      if(meta.postRotate&&texts.length){
+        const [c,s,tx,ty]=meta.postRotate.matrix,ang=meta.postRotate.angleDeg;
+        texts=texts.map(t=>({...t,x:c*t.x-s*t.y+tx,y:s*t.x+c*t.y+ty,angle:t.angle+ang}));
+      }
+      r.texts=texts;
       if(meta.note)r.summary=meta.note+'\n'+r.summary;
+      const ds=r.stats?.deskew;
+      if(ds?.status==='deferred')lastDeskewStatusNote='自動傾き補正を見送り：'+(ds.reasonJa||ds.reason);
+      else if(ds?.status==='off')lastDeskewStatusNote='傾き補正：補正なし';
+      else if(ds?.status==='two_point_prerotate')lastDeskewStatusNote=`2点水平（変換前画像回転） ${Number(ds.angle)>=0?'+':''}${Number(ds.angle).toFixed(2)}°`;
+      else if(ds?.status==='two_point_postrotate')lastDeskewStatusNote=`2点水平（大判・トレース後座標回転） ${Number(ds.angle)>=0?'+':''}${Number(ds.angle).toFixed(2)}°`;
+      else if(ds?.status==='applied'&&Math.abs(Number(ds.angle)||0)>=1e-3)lastDeskewStatusNote=`自動傾き補正 ${Number(ds.angle)>=0?'+':''}${Number(ds.angle).toFixed(2)}°`;
+      else lastDeskewStatusNote='';
       window.probeState.results.push({summary:r.summary,width:r.width,height:r.height,stats:r.stats,input_sha256:r.input_sha256,stages:r.stages,paths:r.paths,trace:r.trace?(r.trace.approximations?r.trace:{angle:r.trace.angle}):undefined});
       if(window.probeState.results.length>2)window.probeState.results.shift();
       document.getElementById('summary').textContent=r.summary;
       if(r.versions)appendLog(JSON.stringify(r.versions,null,2));
       document.getElementById('dpi').value=meta.dpi;
-      editor.setDocument(r,{...meta,background:meta.originalBackground||(r.trace?.gray_png?'data:image/png;base64,'+r.trace.gray_png:null)});
+      editor.setDocument(r,{...meta,backgroundTransform:r.backgroundTransform||null,sourceSize:meta.postRotate?[meta.postRotate.origW,meta.postRotate.origH]:null,background:meta.originalBackground||(r.trace?.gray_png?'data:image/png;base64,'+r.trace.gray_png:null)});
+      editor.hasFullAiMaps=!!r.hasFullAiMaps&&!r.backgroundTransform&&(editor.backgroundTurns||0)===0;
+      editor.fullAiMapsPreset=editor.hasFullAiMaps?(meta.drawingMode||'standard'):null;
+      editor.fullAiMapsOcrSig=editor.hasFullAiMaps?(window.DraftPartialRepair?.ocrSignature?.(editor,[0,0,editor.doc.width,editor.doc.height])||''):'';
       window.DraftSession?.converted(editor,meta.totalPages||null);
       window.DraftLayout?.switchPane('edit');
     }
@@ -205,11 +258,16 @@ window.DraftRuntime={
     conversionToken++;
     rejectPendingDeskew('処理を再起動しました。');
     pendingBridgeModel=null;window.DraftBridgeProposals?.reset(editor);
+    window.DraftInspect?.cancelDiff?.(editor,{keepBusy:true});
+    window.DraftInspect?.cancelRectClosure?.(editor,{keepBusy:true});
+    window.DraftPartialRepair?.cancel?.(editor,{keepBusy:true});
+    window.DraftPartialRepair?.clearLocalAiCache?.();
+    editor.hasFullAiMaps=false;editor.fullAiMapsPreset=null;editor.fullAiMapsOcrSig='';
     window.DraftPreprocessMl?.cancel();
     window.DraftJapaneseOcr?.cancel();editor.pendingTexts=null;
     window.cancelPdfRead?.();window.cancelTiffRead?.();
     worker.terminate();
-    recovering=!!editor.doc;pendingProject=null;nextMetadata=null;
+    recovering=!!editor.doc;pendingProject=null;nextMetadata=null;lastDeskewStatusNote='';
     if(window.DraftSession){DraftSession.pending=null;DraftSession.switching=null;DraftSession.pendingWorkspace=null;}
     DraftHistory.abort(editor);
     editor.lastRequest=null;editor.comparing=false;editor.pendingRotationMeta=null;editor.pendingMove=null;editor.pendingPreview=null;editor.drag=null;editor.trimDraft=null;editor.stopBrush();
@@ -239,7 +297,9 @@ async function convertSelected(eventOrOptions=null){
     fromInput=!!eventOrOptions.fromInput;
   }
   const currentPage=window.DraftSession?.pages.find(p=>p.id===DraftSession.current);
-  const pickedFile=existingSourceId?window.DraftSession?.sources.get(existingSourceId)?.file:input.files[0];
+  const tpTarget=(!existingSourceId&&!fromInput)?window.DraftTwoPointDeskew?.target:null;
+  if(tpTarget?.sourceId)existingSourceId=tpTarget.sourceId;
+  const pickedFile=existingSourceId?window.DraftSession?.sources.get(existingSourceId)?.file:(tpTarget?.file||input.files[0]);
   const file=pickedFile||window.DraftSession?.sources.get(currentPage?.sourceId)?.file;
   if(!existingSourceId&&!input.files[0]&&file)existingSourceId=currentPage?.sourceId||null;
   if(!file||editor.busy)return;
@@ -251,9 +311,15 @@ async function convertSelected(eventOrOptions=null){
     if(fromInput)input.value='';
     return;
   }
+  const deskewModeRaw=document.getElementById('deskewMode')?.value||'auto';
+  const deskewMode=['off','twoPoint'].includes(deskewModeRaw)?deskewModeRaw:'auto';
+  if(deskewMode==='twoPoint'&&!window.DraftTwoPointDeskew?.getFor(file,page)){
+    status.textContent='「原図で2点を指定」から水平の基準にする2点を指定してください（自動補正／補正なしへ切替えて変換することもできます）。';
+    return;
+  }
   if(isPdf||isTiff)document.getElementById('pdfPage').value=page;
   const token=++conversionToken;
-  setBusy(true);window.probeState.errors=[];window.probeState.ready=false;
+  setBusy(true);window.probeState.errors=[];window.probeState.ready=false;lastDeskewStatusNote='';
   let canvas=null,tracing=null;
   try{
     window.DraftSession?.beforeConvert(file,page,existingSourceId);
@@ -272,14 +338,56 @@ async function convertSelected(eventOrOptions=null){
     tracing=canvas.draftTraceCanvas||canvas;
     const dpi=canvas.draftDpi||(isPdf?300:Number(document.getElementById('dpi').value));
     if(!Number.isFinite(dpi)||dpi<1||dpi>9600)throw Error('出力解像度は1〜9600dpiで指定してください。');
-    let texts=canvas.draftTexts||[],deskewAngle=0;
+    let texts=canvas.draftTexts||[],deskewAngle=0,deskewInfo=null,deskewHandled=false,postRotatePlan=null;
     const noiseValue=drawingMode==='handdrawn'?1.25:1.0;
     const useAiPreprocess=!canvas.draftPaths;
     if((document.getElementById('textMode').value==='auto'&&!texts.length)||useAiPreprocess){
       if(canvas.draftGrayPixels){const tmp=document.createElement('canvas');tmp.width=canvas.width;tmp.height=canvas.height;const ctx=tmp.getContext('2d'),data=ctx.createImageData(tmp.width,tmp.height),gray=new Uint8Array(canvas.draftGrayPixels);for(let i=0;i<gray.length;i++){data.data[i*4]=data.data[i*4+1]=data.data[i*4+2]=gray[i];data.data[i*4+3]=255;}ctx.putImageData(data,0,0);for(const key of ['draftDpi','draftTotalPages','draftImportNote','draftNativePaths'])if(canvas[key]!==undefined)tmp[key]=canvas[key];canvas=tmp;tracing=canvas;}
       if(!canvas.draftPaths&&!canvas.draftNativePaths){
-        deskewAngle=await deskewCanvasInWorker(canvas,dpi,noiseValue,token);
-        if(token!==conversionToken)return;
+        deskewHandled=true;
+        if(deskewMode==='off'){
+          deskewAngle=0;
+          deskewInfo={angle:0,candidateAngle:0,status:'off',reason:'user_off',reasonJa:'「補正なし」設定のため自動傾き補正を行いませんでした',independentLines:0,clippedPixels:0};
+          appendLog('[傾き補正] 補正なし（設定により自動傾き補正をスキップ）');
+        }else if(deskewMode==='twoPoint'){
+          const tp=DraftTwoPointDeskew.resolveForCanvas(file,page,canvas.width,canvas.height);
+          if(!tp)throw Error('原図の2点指定が見つかりません。もう一度指定してください。');
+          if(Math.abs(tp.cvAngle)<1e-3){
+            deskewAngle=0;
+            deskewInfo={angle:0,candidateAngle:0,status:'level',reason:'two_point_level',reasonJa:'指定した2点はすでに水平です',independentLines:2,clippedPixels:0};
+            appendLog('[傾き補正] 2点水平指定：すでに水平（0.00°）のため回転なし');
+          }else if(tp.fitsPreRotate){
+            const origW=canvas.width,origH=canvas.height;
+            deskewInfo=await deskewCanvasInWorker(canvas,dpi,noiseValue,token,{explicitAngle:tp.cvAngle,expandCanvas:true});
+            if(token!==conversionToken)return;
+            deskewAngle=deskewInfo.angle;
+            tracing=canvas;
+            appendLog(`[傾き補正] 2点水平指定（変換前画像回転） ${deskewAngle>=0?'+':''}${deskewAngle.toFixed(2)}°（${origW}×${origH} → ${canvas.width}×${canvas.height}px・四隅保持）`);
+          }else{
+            postRotatePlan=DraftRotation.computePostRotatePlan(canvas.width,canvas.height,tp.c,tp.s);
+            deskewAngle=0;
+            deskewInfo={
+              angle:tp.cvAngle,candidateAngle:tp.cvAngle,status:'two_point_postrotate',reason:'two_point_postrotate',
+              reasonJa:`展開後 ${postRotatePlan.width}×${postRotatePlan.height}px が4000万画素上限を超えるため、原寸 ${canvas.width}×${canvas.height}px でトレース後に論理座標を回転しました（変換前の画像回転とは処理経路が異なります）`,
+              independentLines:2,clippedPixels:0
+            };
+            appendLog(`[傾き補正] 2点水平指定（大判・トレース後座標回転） ${tp.cvAngle>=0?'+':''}${tp.cvAngle.toFixed(2)}°（原寸 ${canvas.width}×${canvas.height} でトレース後に論理座標 ${postRotatePlan.width}×${postRotatePlan.height} へ剛体回転）`);
+          }
+        }else{
+          deskewInfo=await deskewCanvasInWorker(canvas,dpi,noiseValue,token);
+          if(token!==conversionToken)return;
+          deskewAngle=deskewInfo.angle;
+          if(deskewInfo.status==='applied'){
+            appendLog(`[傾き補正] 自動適用 ${deskewAngle>=0?'+':''}${deskewAngle.toFixed(2)}°（独立基準線 ${deskewInfo.independentLines}本）`);
+          }else if(deskewInfo.status==='deferred'){
+            const cand=deskewInfo.candidateAngle;
+            appendLog(`[傾き補正] 見送り（候補 ${cand>=0?'+':''}${cand.toFixed(2)}°）：${deskewInfo.reasonJa}`);
+          }else{
+            appendLog(`[傾き補正] 回転なし（${deskewInfo.reasonJa||'水平'}）`);
+          }
+        }
+      }else if(deskewMode==='twoPoint'){
+        appendLog('[傾き補正] ベクター／混在PDFの元座標を維持するため2点水平指定は適用しませんでした');
       }
       if(document.getElementById('textMode').value==='auto'&&!texts.length){
         const includeVertical=!!document.getElementById('includeVerticalOcr')?.checked;
@@ -321,7 +429,7 @@ async function convertSelected(eventOrOptions=null){
       aiNote=`${modePrefix}（${aiRes.modelName||'CADLineUNet v5.2 (4-head ONNX)'}）適用：${aiRes.elapsedMs}ms（${aiRes.tilesTotal}タイル中 空${aiRes.tilesSkipped}スキップ）`;
     }
     const mergedNote=[canvas.draftImportNote,aiNote].filter(Boolean).join(' / ')||undefined;
-    nextMetadata={name:file.name.replace(/\.[^.]+$/,'')+(isPdf||isTiff?'_p'+page:''),dpi,dirty:true,note:mergedNote,totalPages:canvas.draftTotalPages||null,texts,originalBackground:(texts.length||aiGrayBuffer)?canvas.toDataURL('image/png'):null};
+    nextMetadata={name:file.name.replace(/\.[^.]+$/,'')+(isPdf||isTiff?'_p'+page:''),dpi,dirty:true,note:mergedNote,totalPages:canvas.draftTotalPages||null,texts,drawingMode,postRotate:postRotatePlan,originalBackground:(texts.length||aiGrayBuffer||postRotatePlan)?canvas.toDataURL('image/png'):null};
     status.textContent='変換中…';
     if(canvas.draftPaths){
       const background=canvas.toDataURL('image/png');
@@ -350,7 +458,11 @@ async function convertSelected(eventOrOptions=null){
       aiUpstreamOptions,
       ...aiRepair,
       textAligned:texts.length>0||Math.abs(deskewAngle)>=1e-3||!!aiGrayBuffer,
+      deskewMode,
+      deskewHandled,
       preDeskewedAngle:deskewAngle,
+      preDeskewInfo:deskewInfo,
+      postRotate:postRotatePlan,
       ocrTextBoxes,
       ...(canvas.draftNativePaths?{nativePaths:canvas.draftNativePaths,background:canvas.toDataURL('image/png')}:{})
     },transfers);
@@ -368,13 +480,24 @@ async function convertSelected(eventOrOptions=null){
 }
 function onDrawingFileSelected(){
   if(editor.busy)return;
+  window.DraftTwoPointDeskew?.clear();
+  const deskewMode=document.getElementById('deskewMode')?.value||'auto';
   if(editor.doc){
-    if(input.files[0])convertSelected({fromInput:true});
+    if(input.files[0]){
+      if(deskewMode==='twoPoint'){
+        document.getElementById('pdfPage').value=1;
+        document.getElementById('pageCount').textContent='';
+        status.textContent='新しい図面を選択しました。「原図で2点を指定」で水平の基準線を選んでから「変換」を押してください。';
+        editor.update();
+        return;
+      }
+      convertSelected({fromInput:true});
+    }
     return;
   }
   document.getElementById('pdfPage').value=1;
   document.getElementById('pageCount').textContent='';
-  status.textContent=input.files[0]?'図面タイプを選び、「変換」を押してください。':'図面ファイルを選択してください。';
+  status.textContent=input.files[0]?(deskewMode==='twoPoint'?'「原図で2点を指定」で2点を選び、「変換」を押してください。':'図面タイプを選び、「変換」を押してください。'):'図面ファイルを選択してください。';
   editor.update();
 }
 input.onchange=onDrawingFileSelected;
@@ -420,10 +543,10 @@ function restoreProjectData(p){
   for(const key of ['backgroundTurns','baselineTurns'])if(p[key]!==undefined&&(!Number.isInteger(p[key])||p[key]<0||p[key]>3))throw Error('図面の回転状態が不正です。');
   for(const key of ['backgroundTransform','baselineTransform'])DraftRotation.validateMatrix(p[key]);
   if(p.baselineLabel!==undefined&&(typeof p.baselineLabel!=='string'||p.baselineLabel.length>100))throw Error('比較基準の名前が不正です。');
-  if(!Number.isInteger(p.width)||!Number.isInteger(p.height)||p.width<1||p.height<1||p.width>20000||p.height>20000||p.width*p.height>40000000)throw Error('画像寸法が不正です。');
   if(!Number.isFinite(p.dpi)||p.dpi<1||p.dpi>9600)throw Error('解像度が不正です。');
   if(typeof p.name!=='string'||p.name.length>1000)throw Error('図面名が不正です。');
   if(p.background!==null&&p.background!==undefined&&!(typeof p.background==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(p.background)))throw Error('下絵が不正です。');
+  DraftRotation.validateProjectDimensions(p,'画像寸法が不正です。');
   pendingProject=p;
   worker.postMessage({kind:'restore',paths:p.paths,baselinePaths:p.baselinePaths});
 }
@@ -459,6 +582,8 @@ document.getElementById('openProject').onchange=async event=>{
 DraftBackup.init(editor);
 DraftWorkbench.init(editor);
 DraftSession.init(editor);
+window.DraftTwoPointDeskew?.init();
+DraftSettings.ready.then(()=>window.DraftTwoPointDeskew?.updateUi());
 window.DraftTextTools?.init(editor);
 window.DraftBridgeProposals?.init(editor);
 

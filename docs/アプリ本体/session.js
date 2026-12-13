@@ -15,12 +15,13 @@
     return btoa(chunks.join(''));
   };
   const validateProject=p=>{
-    if(!p||p.format!=='draft-to-dxf-project'||p.version!==1||!Number.isInteger(p.width)||!Number.isInteger(p.height)||p.width<1||p.height<1||p.width>20000||p.height>20000||p.width*p.height>40000000||!Number.isFinite(p.dpi)||p.dpi<1||p.dpi>9600||typeof p.name!=='string'||p.name.length>1000)throw Error('ページの編集データが不正です。');
+    if(!p||p.format!=='draft-to-dxf-project'||p.version!==1||!Number.isFinite(p.dpi)||p.dpi<1||p.dpi>9600||typeof p.name!=='string'||p.name.length>1000)throw Error('ページの編集データが不正です。');
     DraftMeasure.validate(p.calibration);DraftWorkflow.validate(p.protection);
     if(!Array.isArray(p.paths)||p.baselineLabel!==undefined&&(typeof p.baselineLabel!=='string'||p.baselineLabel.length>100))throw Error('ページの線データ・比較基準が不正です。');
     if(p.background!=null&&(typeof p.background!=='string'||!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(p.background)))throw Error('下絵が不正です。');
     for(const k of ['backgroundTurns','baselineTurns'])if(p[k]!==undefined&&(!Number.isInteger(p[k])||p[k]<0||p[k]>3))throw Error('回転状態が不正です。');
     for(const k of ['backgroundTransform','baselineTransform'])DraftRotation.validateMatrix(p[k]);
+    DraftRotation.validateProjectDimensions(p,'ページの編集データが不正です。');
     for(const paths of [p.paths,p.baselinePaths].filter(x=>x!==undefined)){
       if(!Array.isArray(paths)||paths.length>200000)throw Error('線データが不正です。');
       let count=0;
@@ -139,11 +140,13 @@
       if(!entry){entry={id:crypto.randomUUID(),sourceId,page,totalPages};this.pages.push(entry);}
       else if(totalPages)entry.totalPages=totalPages;
       this.current=entry.id;this.pending=null;
+      window.DraftTwoPointDeskew?.clearTarget?.();
       this.store();
       this.syncInputControls(entry);
       this.update();
     },
     restored(e){
+      window.DraftTwoPointDeskew?.clear?.();
       if(this.pendingWorkspace){
         const pw=this.pendingWorkspace;
         this.pendingWorkspace=null;
@@ -174,6 +177,7 @@
       if(e.busy||this.saving||id===this.current)return;
       const page=this.pages.find(p=>p.id===id);
       if(!page)return;
+      window.DraftTwoPointDeskew?.clear();
       this.store();
       if(window.DraftBackup?.ready&&e.dirty)DraftBackup.flush(e,{force:true});
       this.switching=id;
@@ -187,9 +191,26 @@
     async nextPdf(){
       const e=this.editor,page=this.pages.find(p=>p.id===this.current),source=this.sources.get(page?.sourceId);
       if(e.busy||this.saving||!isMultipageSource(source))return;
-      const known=this.pages.find(p=>p.sourceId===page.sourceId&&p.page===page.page+1);
-      if(known){this.switchPage(known.id);return;}
-      window.convertDraftSessionSource(page.sourceId,page.page+1);
+      const nextPage=page.page+1;
+      const known=this.pages.find(p=>p.sourceId===page.sourceId&&p.page===nextPage);
+      if(known){window.DraftTwoPointDeskew?.clear();this.switchPage(known.id);return;}
+      const total=page.totalPages||source.totalPages;
+      if(total&&nextPage>total){
+        window.DraftTwoPointDeskew?.clear();
+        $('status').textContent=`最終ページ（全${total}ページ）まで変換済みです。`;
+        return;
+      }
+      if($('deskewMode')?.value==='twoPoint'){
+        $('pdfPage').value=nextPage;
+        if(total)$('pageCount').textContent='全'+total+'ページ';
+        window.DraftTwoPointDeskew?.setTarget(page.sourceId,source.file,nextPage);
+        window.DraftLayout?.switchPane?.('input');
+        $('status').textContent=`次ページ（ページ ${nextPage}）を対象に切り替えました。「原図で2点を指定」で新しい2点を選び、「変換」を押してください。`;
+        e.update();
+        return;
+      }
+      window.DraftTwoPointDeskew?.clear();
+      window.convertDraftSessionSource(page.sourceId,nextPage);
     },
     update(){
       const e=this.editor;

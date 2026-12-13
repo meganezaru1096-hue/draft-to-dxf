@@ -157,6 +157,64 @@ window.DraftBridgeProposals = (() => {
     return chosen;
   }
 
+  // Group competing gaps by midpoint. A half-open cell owns each gap once;
+  // 28px context includes both endpoints of a <=48px gap and its sample offsets.
+  function localBridgeRegions(doc, candidates, maxRegions = 32) {
+    const cell = 160, pad = 28, groups = new Map();
+    candidates.forEach((c, index) => {
+      if (c.features?.length !== 64 || c.features[56] !== 0) return;
+      // Do not use predicted ink to promote a gap that looks empty in the original.
+      if (c.features[8] < 0.05 && c.features[38] >= 0.85) return;
+      const x = (c.p[0] + c.q[0]) / 2, y = (c.p[1] + c.q[1]) / 2;
+      if (![x,y].every(Number.isFinite) || x < 0 || x >= doc.width || y < 0 || y >= doc.height) return;
+      const left = Math.floor(x / cell) * cell, top = Math.floor(y / cell) * cell;
+      const key = left + ':' + top;
+      if (!groups.has(key)) groups.set(key, {
+        left, top, indices: [],
+        box: [Math.max(0,left-pad),Math.max(0,top-pad),Math.min(doc.width,left+cell+pad),Math.min(doc.height,top+cell+pad)]
+      });
+      groups.get(key).indices.push(index);
+    });
+    const ordered = [...groups.values()].filter(g => g.box[2]-g.box[0] >= 3 && g.box[3]-g.box[1] >= 3);
+    ordered.sort((a,b) => b.indices.length-a.indices.length || a.top-b.top || a.left-b.left);
+    return {regions:ordered.slice(0,maxRegions),totalRegions:ordered.length};
+  }
+
+  // Bilinear sampling in the cropped map, following extract_candidates'
+  // eight V6 inputs without replacing any of the observed-image features.
+  function localBridgeFeatures(candidate, patch) {
+    const dx = candidate.q[0]-candidate.p[0], dy = candidate.q[1]-candidate.p[1], length = Math.hypot(dx,dy);
+    if (!(length > 0) || !patch.aiInkBytes || !patch.aiJunctionBytes || !patch.aiCurveBytes) return null;
+    const fields = [patch.aiInkBytes,patch.aiJunctionBytes,patch.aiCurveBytes];
+    if (fields.some(f => f.length !== patch.w*patch.h)) return null;
+    for (const [x,y] of [candidate.p,candidate.q]) {
+      if (x < patch.ox || x >= patch.ox+patch.w || y < patch.oy || y >= patch.oy+patch.h) return null;
+    }
+    const roundEven = value => {
+      const floor = Math.floor(value), fraction = value-floor;
+      return floor + (fraction > .5 || (fraction === .5 && floor % 2 !== 0) ? 1 : 0);
+    };
+    const sample = (field,x,y) => {
+      const fx=Math.fround(Math.fround(x)-patch.ox), fy=Math.fround(Math.fround(y)-patch.oy);
+      const xi=Math.floor(fx), yi=Math.floor(fy), u=fx-xi, v=fy-yi;
+      const val=(a,b)=>a>=0&&a<patch.w&&b>=0&&b<patch.h?field[b*patch.w+a]:0;
+      return Math.fround(((1-u)*((1-v)*val(xi,yi)+v*val(xi,yi+1))+u*((1-v)*val(xi+1,yi)+v*val(xi+1,yi+1)))/255);
+    };
+    const n=Math.max(7,Math.min(25,roundEven(candidate.features[0])+1));
+    const ink=[], normal=[-dy/length,dx/length];
+    let junction=0, curve=0;
+    for(let i=0;i<n;i++){
+      const t=.08+.84*i/(n-1), x=candidate.p[0]+t*dx, y=candidate.p[1]+t*dy;
+      const ridge=field=>Math.max(...[-1,0,1].map(k=>sample(field,x+k*normal[0],y+k*normal[1])));
+      ink.push(ridge(fields[0]));
+      junction=Math.max(junction,ridge(fields[1]));curve+=ridge(fields[2]);
+    }
+    ink.sort((a,b)=>a-b);
+    const q=.25*(n-1), lo=Math.floor(q), hi=Math.ceil(q);
+    const extra=[1,ink.reduce((a,b)=>a+b,0)/n,ink[0],ink[lo]+(ink[hi]-ink[lo])*(q-lo),ink.filter(v=>v>=.30).length/n,junction,curve/n,candidate.features[63]];
+    return [...candidate.features.slice(0,56),...extra.map(Math.fround)];
+  }
+
   function distToSegment(p, a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
     const t = len2 > 1e-12 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
@@ -195,6 +253,8 @@ window.DraftBridgeProposals = (() => {
     pendingId: 0,
     predictCommittee,
     chooseBridges,
+    localBridgeRegions,
+    localBridgeFeatures,
 
     init(e) {
       const style = document.createElement('style');
@@ -280,6 +340,7 @@ window.DraftBridgeProposals = (() => {
 
     reset(e, message = null) {
       this.pendingId++;
+      this._tileJob = null;
       this.state = null;
       const summary = document.getElementById('bridgeSummary');
       if (summary) {
@@ -288,9 +349,90 @@ window.DraftBridgeProposals = (() => {
       if (e) this.update(e);
     },
 
+    _buildTiles(doc) {
+      const pad = 264;
+      const maxCropSide = 8192;
+      const maxCropPixels = 12000000;
+      const ownW = Math.max(512, Math.min(doc.width, maxCropSide - 2 * pad));
+      const cropWMax = Math.min(doc.width, ownW + 2 * pad);
+      const ownH = Math.max(512, Math.min(doc.height, Math.floor(maxCropPixels / Math.max(1, cropWMax)) - 2 * pad, maxCropSide - 2 * pad));
+      const endpoints = [];
+      for (const path of doc.paths || []) {
+        for (const s of path.segments || []) {
+          if (s.type === 'line') {
+            endpoints.push(s.p0, s.p1);
+          } else if (s.type === 'arc' && Math.abs(s.extent_deg) < 352) {
+            const a0 = s.start_deg * Math.PI / 180, a1 = (s.start_deg + s.extent_deg) * Math.PI / 180;
+            endpoints.push(
+              [s.center[0] + s.radius * Math.cos(a0), s.center[1] + s.radius * Math.sin(a0)],
+              [s.center[0] + s.radius * Math.cos(a1), s.center[1] + s.radius * Math.sin(a1)]
+            );
+          }
+        }
+      }
+      const tiles = [];
+      for (let y0 = 0; y0 < doc.height; y0 += ownH) {
+        const y1 = Math.min(doc.height, y0 + ownH);
+        for (let x0 = 0; x0 < doc.width; x0 += ownW) {
+          const x1 = Math.min(doc.width, x0 + ownW);
+          const margin = 48;
+          const hasEnd = endpoints.some(p => p[0] >= x0 - margin && p[0] <= x1 + margin && p[1] >= y0 - margin && p[1] <= y1 + margin);
+          if (!hasEnd) continue;
+          const cropX0 = Math.max(0, x0 - pad);
+          const cropY0 = Math.max(0, y0 - pad);
+          const cropX1 = Math.min(doc.width, x1 + pad);
+          const cropY1 = Math.min(doc.height, y1 + pad);
+          tiles.push({ ownBox: [x0, y0, x1, y1], cropX0, cropY0, cropW: cropX1 - cropX0, cropH: cropY1 - cropY0 });
+        }
+      }
+      return tiles;
+    },
+
+    _dispatchNextTile(e) {
+      const job = this._tileJob;
+      if (!job || job.requestId !== this.pendingId || e.doc !== job.doc || e.revision !== job.revision) {
+        this._tileJob = null;
+        return;
+      }
+      const status = document.getElementById('status');
+      const t = job.tiles[job.index];
+      if (status) status.textContent = `ML線切れ候補を解析しています（${job.index + 1}/${job.tiles.length}）…`;
+      const canvas = document.createElement('canvas');
+      canvas.width = t.cropW;
+      canvas.height = t.cropH;
+      let grayBuffer;
+      try {
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = job.paperColor;
+        ctx.fillRect(0, 0, t.cropW, t.cropH);
+        ctx.translate(-t.cropX0, -t.cropY0);
+        DraftRotation.drawBackground(e, ctx);
+        const rgba = ctx.getImageData(0, 0, t.cropW, t.cropH).data;
+        const gray = new Uint8Array(t.cropW * t.cropH);
+        for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+          gray[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+        }
+        grayBuffer = gray.buffer;
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+      window.requestDraftBridgeProposals({
+        requestId: job.requestId,
+        width: t.cropW,
+        height: t.cropH,
+        channels: 1,
+        pixels: grayBuffer,
+        offset: [t.cropX0, t.cropY0],
+        ownBox: t.ownBox,
+        fullSize: [job.doc.width, job.doc.height],
+        model: job.model
+      });
+    },
+
     async scan(e) {
       if (e.busy || !e.doc || !e.background) return;
       const requestId = ++this.pendingId;
+      this._tileJob = null;
       const revision = e.revision;
       const doc = e.doc;
       e.setBusy(true);
@@ -299,13 +441,30 @@ window.DraftBridgeProposals = (() => {
       try {
         const model = await ensureModel();
         if (requestId !== this.pendingId || e.doc !== doc || e.revision !== revision) return;
+        const needsTiling = doc.width > 20000 || doc.height > 20000 || doc.width * doc.height > 16000000;
+        if (needsTiling) {
+          const tiles = this._buildTiles(doc);
+          if (!tiles.length) {
+            this._finalize(e, { candidates: [], arc_candidates: [], truncated: false }, model);
+            return;
+          }
+          this._tileJob = {
+            requestId, doc, revision, model, tiles, index: 0,
+            paperColor: DraftRotation.paperColor(e),
+            candidates: [], arcCandidates: [],
+            seenLine: new Set(), seenArc: new Set(),
+            truncated: false
+          };
+          this._dispatchNextTile(e);
+          return;
+        }
         const canvas = document.createElement('canvas');
         canvas.width = doc.width;
         canvas.height = doc.height;
         let pixels;
         try {
           const ctx = canvas.getContext('2d');
-          ctx.fillStyle = 'white';
+          ctx.fillStyle = DraftRotation.paperColor(e);
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           DraftRotation.drawBackground(e, ctx);
           pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer;
@@ -317,26 +476,22 @@ window.DraftBridgeProposals = (() => {
           requestId,
           width: doc.width,
           height: doc.height,
+          channels: 4,
           pixels,
           model
         });
       } catch (error) {
         if (requestId === this.pendingId) {
+          this._tileJob = null;
           e.setBusy(false);
           if (status) status.textContent = 'エラー: ' + error.message;
         }
       }
     },
 
-    receive(e, data, model) {
-      if (data.requestId !== this.pendingId) return;
+    _finalize(e, data, model) {
       e.setBusy(false);
       const status = document.getElementById('status');
-      if (data.error) {
-        if (status) status.textContent = 'エラー: ' + data.error;
-        this.update(e);
-        return;
-      }
       const candidates = data.candidates || [];
       const arcCandidates = data.arc_candidates || [];
       const scores = candidates.length ? predictCommittee(model, candidates.map(c => c.features)) : [];
@@ -346,6 +501,7 @@ window.DraftBridgeProposals = (() => {
         arcCandidates,
         scores,
         truncated: !!data.truncated,
+        localAi: data.localAi || null,
         items: [],
         focus: -1
       };
@@ -354,7 +510,88 @@ window.DraftBridgeProposals = (() => {
         status.textContent = this.state.items.length
           ? `ML線切れ候補を ${this.state.items.length}件 検出しました。確認後に反映してください。`
           : '条件を満たすML線切れ候補はありませんでした。';
+        const local=this.state.localAi;
+        if(local?.refined)status.textContent+=` 局所AIで直線候補${local.refined}件を再判定。`;
+        if(local?.fallback)status.textContent+=' 残りは元画像による判定です。';
       }
+    },
+
+    async _finalizeTiled(e,job) {
+      const cancelled=()=>job.requestId!==this.pendingId||e.doc!==job.doc||e.revision!==job.revision;
+      const data={candidates:job.candidates,arc_candidates:job.arcCandidates,truncated:job.truncated};
+      const local={refined:0,inferredPixels:0,attemptedPixels:0,cacheHits:0,fallback:false};
+      try{
+        const prep=window.DraftPartialRepair;
+        const plan=job.model.version===6?localBridgeRegions(job.doc,job.candidates):{regions:[],totalRegions:0};
+        local.regions=plan.regions.length;local.totalRegions=plan.totalRegions;
+        if(plan.regions.length&&!prep?.sampleUnderlaysWithLocalAi)local.fallback=true;
+        if(plan.regions.length&&prep?.sampleUnderlaysWithLocalAi){
+          const result=await prep.sampleUnderlaysWithLocalAi(e,plan.regions.map(r=>r.box),[],{
+            cancelled,includeJunction:true,onProgress:(i,n)=>{
+              if(!cancelled())document.getElementById('status').textContent=`線切れ候補を局所AIで再判定しています（${i}/${n}）…`;
+            }
+          });
+          if(cancelled()||result.cancelled)return;
+          const info=result.aiInfo;
+          local.inferredPixels=info?.inferredPixels||0;local.attemptedPixels=info?.attemptedPixels||0;local.cacheHits=info?.cacheHits||0;
+          local.fallback=!!info?.fallbackReason||plan.regions.length<plan.totalRegions;
+          for(let i=0;i<plan.regions.length;i++){
+            const patch=result.underlayPatches?.[i];
+            if(!patch){local.fallback=true;continue;}
+            for(const index of plan.regions[i].indices){
+              const c=job.candidates[index],features=localBridgeFeatures(c,patch);
+              if(features){c.features=features;local.refined++;}
+              else local.fallback=true;
+            }
+          }
+        }
+      }catch(_){local.fallback=true;}
+      if(!cancelled())this._finalize(e,{...data,localAi:local},job.model);
+    },
+
+    receive(e, data, model) {
+      if (data.requestId !== this.pendingId) return;
+      const status = document.getElementById('status');
+      if (data.error) {
+        this._tileJob = null;
+        e.setBusy(false);
+        if (status) status.textContent = 'エラー: ' + data.error;
+        this.update(e);
+        return;
+      }
+      if (this._tileJob && this._tileJob.requestId === data.requestId) {
+        const job = this._tileJob;
+        for (const c of data.candidates || []) {
+          const k = `${c.a.join(':')}|${c.b.join(':')}`;
+          if (!job.seenLine.has(k) && job.candidates.length < 4000) {
+            job.seenLine.add(k);
+            job.candidates.push(c);
+          }
+        }
+        for (const c of data.arc_candidates || []) {
+          const k = `${c.a.join(':')}|${c.b.join(':')}`;
+          if (!job.seenArc.has(k) && job.arcCandidates.length < 500) {
+            job.seenArc.add(k);
+            job.arcCandidates.push(c);
+          }
+        }
+        if (data.truncated || job.candidates.length >= 4000) job.truncated = true;
+        job.index++;
+        if (job.index < job.tiles.length && !job.truncated) {
+          try {
+            this._dispatchNextTile(e);
+          } catch (err) {
+            this._tileJob = null;
+            e.setBusy(false);
+            if (status) status.textContent = 'エラー: ' + err.message;
+          }
+          return;
+        }
+        this._tileJob = null;
+        void this._finalizeTiled(e,job);
+        return;
+      }
+      this._finalize(e, data, model);
     },
 
     refilter(e) {
