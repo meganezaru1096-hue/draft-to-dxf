@@ -315,6 +315,10 @@
   // --- Tab 4: 点検・出力 (check, measure, text [registered by text-tools.js], output) ---
   // Reorder #tools-check so Scan button is right at the top; tuck post-scan controls cleanly inside #inspectionResults.
   const inspectionPanel=el('inspectionPanel'),gapControls=el('gapControls'),inspectionAdvanced=el('inspectionAdvanced');
+  const cadScan=make('button','','穴列・交差部の復元案');
+  cadScan.type='button';cadScan.id='scanCadReview';cadScan.disabled=true;
+  cadScan.title='原図と照合して、欠けた円と太い交差部の整理案を表示します。図面は変更しません。';
+  el('scanCandidates').after(cadScan);
   const filterLabel=el('candidateFilter').closest('label');
   const filterRow=make('div','toolbar inspection-filter-row');
   filterRow.append(filterLabel);
@@ -323,8 +327,12 @@
   const inspectionResults=make('div','inspection-results');
   inspectionResults.id='inspectionResults';inspectionResults.hidden=true;
   const batchBar=el('selectCandidateBatch').closest('.toolbar');
+  for(const n of [filterRow,batchBar,el('candidateBatchHint'),candidateActions])n.classList.add('standard-inspection');
   const navBar=el('previousCandidate').closest('.toolbar');
   inspectionResults.append(filterRow,batchBar,el('candidateBatchHint'),el('candidateList'),navBar,el('candidateDetail'),candidateActions);
+  const applyCad=make('button','','この復元案を適用');
+  applyCad.id='applyCadProposal';applyCad.type='button';applyCad.hidden=true;applyCad.disabled=true;
+  inspectionResults.append(applyCad);
   el('candidateSummary').after(inspectionResults);
   const advNote=inspectionAdvanced.querySelector(':scope > span');
   if(advNote){const p=make('p','note',advNote.textContent);advNote.remove();inspectionPanel.append(p);}

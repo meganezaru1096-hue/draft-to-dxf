@@ -23,6 +23,10 @@ window.requestDraftRectClosure=(msg)=>{
   const transfer=msg.pixels instanceof ArrayBuffer?[msg.pixels]:[];
   worker.postMessage({kind:'rectClosure',...msg},transfer);
 };
+window.requestDraftDenseBranches=(msg)=>{
+  const transfer=msg.pixels instanceof ArrayBuffer?[msg.pixels]:[];
+  worker.postMessage({kind:'denseBranches',...msg},transfer);
+};
 function deskewCanvasInWorker(canvas,dpi,noise,token,options={}){
   const empty={angle:0,candidateAngle:0,status:'cancelled',reason:'cancelled',reasonJa:'',independentLines:0,clippedPixels:0};
   return new Promise((resolve,reject)=>{
@@ -120,6 +124,7 @@ function bindWorker(){
     pendingBridgeModel=null;window.DraftBridgeProposals?.reset(editor);
     window.DraftInspect?.cancelDiff?.(editor,{keepBusy:true});
     window.DraftInspect?.cancelRectClosure?.(editor,{keepBusy:true});
+    window.DraftInspect?.cancelDenseBranches?.(editor,{keepBusy:true});
     window.DraftPartialRepair?.cancel?.(editor,{keepBusy:true});
     editor.hasFullAiMaps=false;editor.fullAiMapsPreset=null;editor.fullAiMapsOcrSig='';
     editor.pendingTexts=null;window.DraftJapaneseOcr?.cancel();
@@ -150,6 +155,10 @@ function bindWorker(){
     }
     if(data.kind==='rectClosure'){
       window.DraftInspect?.receiveRectClosure?.(editor,data);
+      return;
+    }
+    if(data.kind==='denseBranches'){
+      window.DraftInspect?.receiveDenseBranches?.(editor,data);
       return;
     }
     if(data.kind==='log')appendLog(data.text);
@@ -260,6 +269,7 @@ window.DraftRuntime={
     pendingBridgeModel=null;window.DraftBridgeProposals?.reset(editor);
     window.DraftInspect?.cancelDiff?.(editor,{keepBusy:true});
     window.DraftInspect?.cancelRectClosure?.(editor,{keepBusy:true});
+    window.DraftInspect?.cancelDenseBranches?.(editor,{keepBusy:true});
     window.DraftPartialRepair?.cancel?.(editor,{keepBusy:true});
     window.DraftPartialRepair?.clearLocalAiCache?.();
     editor.hasFullAiMaps=false;editor.fullAiMapsPreset=null;editor.fullAiMapsOcrSig='';

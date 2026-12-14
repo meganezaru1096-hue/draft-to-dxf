@@ -26,7 +26,7 @@
     ['doubleClick','ダブルクリック選択',['doubleClickGap','doubleClickWidth','doubleClickAngle']],
     ['measurement','縮尺設定',['calibrationMethod']],
     ['snapping','吸着',['drawSnap','endpointSnap','cutSnap','measureSnap','snapMidpoint','snapCenter']],
-    ['inspection','点検の判定基準',['shortThreshold','gapThreshold','overlapTolerance','isolationDistance','inspectRectClosure','inspectGaps','inspectJunctions','inspectContinuity','inspectOverlap','inspectIsolated']]
+    ['inspection','点検の判定基準',['shortThreshold','gapThreshold','overlapTolerance','isolationDistance','inspectRectClosure','inspectDenseBranches','inspectGaps','inspectJunctions','inspectContinuity','inspectOverlap','inspectIsolated']]
   ];
   const controls=sections.flatMap(s=>s[2]);
   const doubleClickLegacyFields=[['doubleClickGap','repairGap'],['doubleClickWidth','repairOffset'],['doubleClickAngle','repairAngle']];
@@ -139,6 +139,7 @@
     const importedKeys=completeKeys(data?.keys,(data?.keyDefaultsVersion||1)<2),importedValues={...data?.values};
     if(!Object.hasOwn(importedValues,'calibrationMethod'))importedValues.calibrationMethod=defaults.calibrationMethod;
     if(!Object.hasOwn(importedValues,'inspectRectClosure'))importedValues.inspectRectClosure=defaults.inspectRectClosure;
+    if(!Object.hasOwn(importedValues,'inspectDenseBranches'))importedValues.inspectDenseBranches=defaults.inspectDenseBranches;
     for(const [id,legacy] of doubleClickLegacyFields)if(!Object.hasOwn(importedValues,id))importedValues[id]=validValue(legacy,importedValues[legacy])?importedValues[legacy]:defaults[id];
     for(const id of savedControls)if(!controls.includes(id)&&!Object.hasOwn(importedValues,id))importedValues[id]=values[id];
     if(data?.format!=='draft-to-dxf-settings'||data.version!==1||!data.values||![...savedControls].every(id=>validValue(id,importedValues[id]))||!importedKeys)throw Error('対応していない、不正な値またはキー重複を含む設定ファイルです。');

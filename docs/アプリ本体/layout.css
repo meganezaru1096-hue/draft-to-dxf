@@ -288,6 +288,10 @@ input::placeholder{color:#869898}
 #diffInspectPanel .diff-actions-row{margin:0!important}
 .tool-body #scanOriginalDiff:not(:disabled){background:#e8f5f1;border-color:#84c0b1;color:#0e5a50;font-weight:600;flex:1 1 auto}
 .tool-body #scanOriginalDiff:not(:disabled):hover{background:#d7efe8}
+.tool-body #scanCadReview{flex:1 1 auto}
+#inspectionResults.cad-review .standard-inspection{display:none}
+#applyCadProposal:not([hidden]){width:100%;margin-top:6px;color:white;background:var(--accent);border-color:var(--accent)}
+#applyCadProposal:not([hidden]):hover{background:var(--accent-hover)}
 #diffSummary{margin:0;font-size:11.5px;font-weight:600;line-height:1.5;color:#274642}
 .diff-results{display:grid;gap:6px}
 .diff-results[hidden]{display:none!important}

@@ -1,6 +1,6 @@
 // Read-only review candidates. No geometry is removed or changed by a scan.
 window.DraftInspect={
-  labels:{rectClosure:'閉じる直角輪郭',short:'短い線',duplicate:'完全重複',overlap:'部分重複',isolated:'孤立した短い線',gap:'端点の隙間',junction:'線の途中への接続不足'},
+  labels:{rectClosure:'閉じる直角輪郭',denseBranch:'太線・密集部の余分な枝',short:'短い線',duplicate:'完全重複',overlap:'部分重複',isolated:'孤立した短い線',gap:'端点の隙間',junction:'線の途中への接続不足'},
   diffMeta:{
     missing_in_vector:{label:'原図のみ',shortTag:'赤',color:'#dc2626',fill:'rgba(220,38,38,0.14)',desc:'原図に連続した線跡がありますが、変換後の線が見当たりません。'},
     extra_in_vector:{label:'変換後のみ',shortTag:'青',color:'#2563eb',fill:'rgba(37,99,235,0.14)',desc:'変換後の線に対応する線跡が原図に見当たりません。'},
@@ -10,7 +10,9 @@ window.DraftInspect={
   _diffJob:null,
   _rcReqId:0,
   _rcJob:null,
-  criteriaIds:['shortThreshold','gapThreshold','inspectRectClosure','inspectGaps','inspectOverlap','overlapTolerance','inspectIsolated','isolationDistance','inspectJunctions','inspectContinuity'],
+  _dbReqId:0,
+  _dbJob:null,
+  criteriaIds:['shortThreshold','gapThreshold','inspectRectClosure','inspectDenseBranches','inspectGaps','inspectOverlap','overlapTolerance','inspectIsolated','isolationDistance','inspectJunctions','inspectContinuity'],
   criteriaSignature(){
     return this.criteriaIds.map(id=>{const n=document.getElementById(id);return n?(n.type==='checkbox'?String(!!n.checked):String(n.value)):'';}).join('|');
   },
@@ -19,6 +21,27 @@ window.DraftInspect={
     e.inspection=null;
     e.diffInspection=null;
     document.getElementById('scanCandidates').onclick=()=>this.scan(e);
+    document.getElementById('applyCadProposal').onclick=()=>{
+      const result=e.inspection,item=result?.items[result.index];
+      if(e.busy||!e.doc||e.mode!=='select'||!result?.cadReviewScanned||!item||item.blocked)return;
+      if(result.cadSig!==this.diffDocSignature(e)||result.scanId!==this._dbReqId){
+        this.reset(e,'図面が変わりました。復元案を再検出してください。');
+        e.update();e.draw();return;
+      }
+      e.send({kind:'edit',action:'applyCadProposal',revision:e.revision,scanId:result.scanId,
+        candidateIndex:result.index,label:item.subkind==='hole_row'?'穴列の円の復元':'交差部の枝の削除'});
+    };
+    document.getElementById('scanCadReview').onclick=()=>{
+      if(e.busy||!e.doc||!e.background)return;
+      if(e.inspection?.cadReviewScanned){
+        this.reset(e);
+        document.getElementById('status').textContent='復元案の表示を閉じました。';
+        e.update();e.draw();return;
+      }
+      e.setMode('select');
+      e.selected.clear();e.anchors.clear();
+      this.scanDenseBranches(e,null,{cadReview:true});
+    };
     document.getElementById('candidateList').onchange=ev=>this.focus(e,Number(ev.target.value));
     for(const [id,delta] of [['previousCandidate',-1],['nextCandidate',1]])document.getElementById(id).onclick=()=>this.focus(e,(e.inspection?.index??-1)+delta);
     const scanDiffBtn=document.getElementById('scanOriginalDiff');
@@ -60,6 +83,8 @@ window.DraftInspect={
   reset(e,message='候補は未検出です。'){
     this._rcReqId++;
     this._rcJob=null;
+    this._dbReqId++;
+    this._dbJob=null;
     const hadBatch=!!e.inspection?.batch;
     e.inspection=null;
     if(hadBatch&&e.selected){e.selected.clear();e.anchors?.clear();}
@@ -77,9 +102,21 @@ window.DraftInspect={
       this.reset(e,'点検候補の検出を中止しました。必要に応じて再検出してください。');
     }
   },
+  cancelDenseBranches(e,{keepBusy=false}={}){
+    const wasActive=!!this._dbJob;
+    this._dbReqId++;
+    this._dbJob=null;
+    if(wasActive&&!keepBusy){
+      try{window.requestDraftDenseBranches?.({requestId:this._dbReqId,mode:'abort'});}catch(_){}
+      if(e&&window.probeState?.ready&&!window.DraftRuntime?.failed)e.setBusy(false);
+    }
+    if(wasActive){
+      this.reset(e,'点検候補の検出を中止しました。必要に応じて再検出してください。');
+    }
+  },
   refreshAfterEdit(e){
     if(!e.inspection||!e.doc){this.reset(e,'図面を編集しました。候補を再検出してください。');return;}
-    if(e.inspection.rectClosureScanned){
+    if(e.inspection.rectClosureScanned||e.inspection.denseBranchScanned||e.inspection.cadReviewScanned){
       this.reset(e,'図面を編集したため点検候補をクリアしました。再検出してください。');
       return;
     }
@@ -92,6 +129,7 @@ window.DraftInspect={
     try{
       const next=this.collect(e.doc.paths,threshold,gaps||junctions?gap:0,{overlaps:document.getElementById('inspectOverlap').checked,overlapTolerance,isolated:document.getElementById('inspectIsolated').checked,isolationDistance,junctions,endpointGaps:gaps,continuity:document.getElementById('inspectContinuity').checked});
       next.rectClosure=0;next.buckets.rectClosure=[];
+      next.denseBranch=0;next.buckets.denseBranch=[];
       next.allItems=next.items;
       e.inspection=next;
       const kind=document.getElementById('candidateFilter').value,list=document.getElementById('candidateList');
@@ -123,12 +161,17 @@ window.DraftInspect={
   },
   batchPlan(e,result,kind){
     const empty={kind,allowedKinds:[],listedCount:result?.items?.length||0,targets:new Map(),countsByKind:{short:0,isolated:0,duplicate:0},overlapDedup:0,excludedProtected:0,excludedFilter:0,excludedShortInAll:0};
-    if(!result)return empty;
+    if(!result||result.cadReviewScanned)return empty;
     // Under "all", never indiscriminately include arbitrary short lines; keep short batch delete for explicit "short" filter.
     const allowedKinds=kind==='all'?['isolated','duplicate']:(['short','isolated','duplicate'].includes(kind)?[kind]:[]);
     if(!allowedKinds.length)return empty;
     const paths=e?.doc?.paths||null,keepers=result.duplicateKeepers||new Set();
     const keepGuard=kind==='all'||kind==='duplicate';
+    // Never batch-delete whole segments referenced by read-only denseBranch candidates (incl. partial thick-line overlaps).
+    const dbProtectedKeys=new Set();
+    for(const db of result.buckets?.denseBranch||[]){
+      for(const r of db.suspect_refs||[])dbProtectedKeys.add(r.join(':'));
+    }
     const targets=new Map(),countsByKind={short:0,isolated:0,duplicate:0};
     const seenProtected=new Set(),seenFiltered=new Set();
     let totalRawAdded=0;
@@ -138,6 +181,7 @@ window.DraftInspect={
         const key=ref.join(':');
         if(perKind.has(key))continue;
         perKind.add(key);
+        if(dbProtectedKeys.has(key))continue;
         if(keepGuard&&keepers.has(key))continue;
         if(paths){
           const path=paths[ref[0]],seg=path?.segments?.[ref[1]];
@@ -237,14 +281,21 @@ window.DraftInspect={
     const baseResult=this.collect(e.doc.paths,threshold,gaps||junctions?gap:0,{overlaps:document.getElementById('inspectOverlap').checked,overlapTolerance,isolated:document.getElementById('inspectIsolated').checked,isolationDistance,junctions,endpointGaps:gaps,continuity:document.getElementById('inspectContinuity').checked});
     baseResult.rectClosure=0;
     baseResult.buckets.rectClosure=[];
+    baseResult.denseBranch=0;
+    baseResult.buckets.denseBranch=[];
     baseResult.allItems=baseResult.items;
     const wantRc=!!document.getElementById('inspectRectClosure')?.checked&&!!e.background&&!!window.requestDraftRectClosure;
-    if(!wantRc){
+    const wantDb=!!document.getElementById('inspectDenseBranches')?.checked&&!!e.background&&!!window.requestDraftDenseBranches;
+    if(!wantRc&&!wantDb){
       e.inspection=baseResult;
       this.filter(e);
       return;
     }
-    this.scanRectClosure(e,baseResult);
+    if(wantRc){
+      this.scanRectClosure(e,baseResult,{chainDenseBranches:wantDb});
+    }else{
+      this.scanDenseBranches(e,baseResult);
+    }
   },
   _distPointToPolyline(pt,poly){
     if(!Array.isArray(poly)||!poly.length)return Infinity;
@@ -268,7 +319,7 @@ window.DraftInspect={
     }
     return false;
   },
-  scanRectClosure(e,baseResult){
+  scanRectClosure(e,baseResult,{chainDenseBranches=false}={}){
     const requestId=++this._rcReqId;
     const doc=e.doc;
     const sig=this.diffDocSignature(e);
@@ -278,7 +329,7 @@ window.DraftInspect={
       :[];
     const protectionBoxes=(e.protection||[]).map(b=>b.slice());
     const useFull=doc.width<=4096&&doc.height<=4096&&doc.width*doc.height<=8000000;
-    this._rcJob={requestId,doc,sig,paper,baseResult,ocrBoxes,protectionBoxes,crops:[],cropIndex:0,useFull,t0:performance.now()};
+    this._rcJob={requestId,doc,sig,paper,baseResult,ocrBoxes,protectionBoxes,crops:[],cropIndex:0,useFull,chainDenseBranches:!!chainDenseBranches,t0:performance.now()};
     e.inspection=null;
     e.setBusy(true);
     const status=document.getElementById('status');
@@ -367,12 +418,17 @@ window.DraftInspect={
       }
     }
     this._rcJob=null;
-    e.setBusy(false);
     if(e.doc!==job.doc||this.diffDocSignature(e)!==job.sig){
+      e.setBusy(false);
       this.reset(e,'図面が変更されたため点検候補を破棄しました。再検出してください。');
       this.update(e);return;
     }
     this.mergeRectClosures(e,job.baseResult,data,job);
+    if(job.chainDenseBranches&&!!e.background&&!!window.requestDraftDenseBranches){
+      this.scanDenseBranches(e,job.baseResult,{paper:job.paper,sig:job.sig,ocrBoxes:job.ocrBoxes,protectionBoxes:job.protectionBoxes});
+      return;
+    }
+    e.setBusy(false);
     e.inspection=job.baseResult;
     this.filter(e);
     if(status){
@@ -381,6 +437,258 @@ window.DraftInspect={
         ?`確認候補を検出しました（あと1か所で閉じる直角輪郭 ${rcN}件を含む）。確認用表示のみで自動適用はしません。`
         :'確認候補を検出しました（閉じる直角輪郭の候補は0件・自動適用なし）。';
     }
+  },
+  scanDenseBranches(e,baseResult,shared=null){
+    const cadReview=!!shared?.cadReview;
+    const requestId=++this._dbReqId;
+    const doc=e.doc;
+    const sig=shared?.sig||this.diffDocSignature(e);
+    const paper=shared?.paper||this.probePaperInfo(e);
+    const ocrBoxes=shared?.ocrBoxes||((window.DraftTexts&&Array.isArray(doc.texts))
+      ?doc.texts.filter(t=>t.source==='ocr'||t.source==='pdf').map(t=>DraftTexts.bounds(t))
+      :[]);
+    const protectionBoxes=shared?.protectionBoxes||(e.protection||[]).map(b=>b.slice());
+    const useFull=!cadReview&&doc.width<=4096&&doc.height<=4096&&doc.width*doc.height<=8000000;
+    this._dbJob={requestId,doc,sig,paper,baseResult,ocrBoxes,protectionBoxes,crops:[],cropIndex:0,useFull,cadReview,t0:performance.now()};
+    e.inspection=null;
+    e.setBusy(true);
+    const status=document.getElementById('status');
+    if(status)status.textContent=cadReview?'穴列と交差部を原図と照合しています…':'確認候補（太線・密集部の余分な枝を含む）を検出しています…';
+    try{
+      if(useFull){
+        const cv=document.createElement('canvas');
+        cv.width=doc.width;cv.height=doc.height;
+        let grayBuffer;
+        try{
+          const ctx=cv.getContext('2d');
+          ctx.fillStyle=paper.paperFill;ctx.fillRect(0,0,doc.width,doc.height);
+          DraftRotation.drawBackground(e,ctx);
+          const rgba=ctx.getImageData(0,0,doc.width,doc.height).data;
+          const gray=new Uint8Array(doc.width*doc.height);
+          for(let i=0,p=0;i<gray.length;i++,p+=4)gray[i]=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;
+          grayBuffer=gray.buffer;
+        }finally{cv.width=cv.height=0;}
+        window.requestDraftDenseBranches({
+          requestId,mode:'full',width:doc.width,height:doc.height,channels:1,pixels:grayBuffer,
+          fullSize:[doc.width,doc.height],darkLines:paper.darkLines,paperGray:paper.paperGray,
+          ocrBoxes,protectionBoxes,finalize:true
+        });
+      }else{
+        window.requestDraftDenseBranches({
+          requestId,mode:'plan',fullSize:[doc.width,doc.height],ocrBoxes,protectionBoxes,cadReview
+        });
+      }
+    }catch(err){
+      this._dbJob=null;e.setBusy(false);
+      if(cadReview){this.reset(e,'復元案の検出を開始できませんでした。');this.update(e);}
+      else{e.inspection=baseResult;this.filter(e);}
+      if(status)status.textContent='エラー: '+(err?.message||err);
+    }
+  },
+  _dispatchNextDenseBranchCrop(e){
+    const job=this._dbJob;
+    if(!job||job.requestId!==this._dbReqId||e.doc!==job.doc){this._dbJob=null;return;}
+    const crop=job.crops[job.cropIndex];
+    const status=document.getElementById('status');
+    if(status&&job.crops.length>1)status.textContent=`${job.cadReview?'復元案を照合中':'太線・密集部の原図確認中'}（${job.cropIndex+1}/${job.crops.length}）…`;
+    const cv=document.createElement('canvas');
+    cv.width=crop.w;cv.height=crop.h;
+    let grayBuffer;
+    try{
+      const ctx=cv.getContext('2d');
+      ctx.fillStyle=job.paper.paperFill;ctx.fillRect(0,0,crop.w,crop.h);
+      ctx.translate(-crop.x0,-crop.y0);
+      DraftRotation.drawBackground(e,ctx);
+      const rgba=ctx.getImageData(0,0,crop.w,crop.h).data;
+      const gray=new Uint8Array(crop.w*crop.h);
+      for(let i=0,p=0;i<gray.length;i++,p+=4)gray[i]=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;
+      grayBuffer=gray.buffer;
+    }finally{cv.width=cv.height=0;}
+    window.requestDraftDenseBranches({
+      requestId:job.requestId,mode:'verify',width:crop.w,height:crop.h,channels:1,pixels:grayBuffer,
+      offset:[crop.x0,crop.y0],fullSize:[job.doc.width,job.doc.height],
+      darkLines:job.paper.darkLines,paperGray:job.paper.paperGray,
+      candidateIndices:crop.candidate_indices,finalize:job.cropIndex===job.crops.length-1
+    });
+  },
+  receiveDenseBranches(e,data){
+    const job=this._dbJob;
+    if(!job||data.requestId!==this._dbReqId||data.requestId!==job.requestId)return;
+    const status=document.getElementById('status');
+    if(data.error){
+      this._dbJob=null;e.setBusy(false);
+      this.reset(e,'確認候補の検出に失敗しました：'+data.error);
+      if(status)status.textContent='エラー: '+data.error;
+      this.update(e);return;
+    }
+    if(!data.done){
+      if(Array.isArray(data.crops)&&!job.crops.length){
+        job.crops=data.crops;job.cropIndex=0;
+      }else{
+        job.cropIndex++;
+      }
+      if(job.cropIndex<job.crops.length){
+        try{this._dispatchNextDenseBranchCrop(e);}
+        catch(err){
+          this._dbJob=null;e.setBusy(false);
+          this.reset(e,'確認候補の検出に失敗しました：'+(err?.message||err));
+          if(status)status.textContent='エラー: '+(err?.message||err);
+          this.update(e);
+        }
+        return;
+      }
+    }
+    this._dbJob=null;
+    e.setBusy(false);
+    if(e.doc!==job.doc||this.diffDocSignature(e)!==job.sig){
+      this.reset(e,'図面が変更されたため点検候補を破棄しました。再検出してください。');
+      this.update(e);return;
+    }
+    if(job.cadReview){
+      const items=data.items||[];
+      const holes=items.filter(i=>i.subkind==='hole_row').length;
+      e.inspection={cadReviewScanned:true,cadSig:job.sig,scanId:job.requestId,items,index:-1,buckets:{},allItems:items};
+      const list=document.getElementById('candidateList');
+      list.replaceChildren();
+      items.forEach((it,i)=>list.add(new Option(`${i+1}. ${it.subkind==='hole_row'
+        ?'穴列の円を復元　直径 '+(it.radius*2).toFixed(1)+' px'
+        :'交差部を整理　枝 '+it.suspect_refs.length+' 本'}`,String(i))));
+      list.selectedIndex=-1;
+      const summary=`復元案：穴列 ${holes}件 ／ 交差部 ${items.length-holes}件${data.truncated?'（検索上限に達したため一部のみ）':''}`;
+      document.getElementById('candidateSummary').textContent=summary;
+      document.getElementById('candidateDetail').textContent=items.length?'候補を選ぶと拡大します。適用するまで図面は変わりません。':'原図から確認できる復元案はありません。';
+      if(status)status.textContent=summary+'。図面は変更していません。';
+      this.update(e);e.draw();return;
+    }
+    this.mergeDenseBranches(e,job.baseResult,data,job);
+    e.inspection=job.baseResult;
+    this.filter(e);
+    if(status){
+      const rcN=job.baseResult.rectClosure||0,dbN=job.baseResult.denseBranch||0;
+      const parts=[];
+      if(job.baseResult.rectClosureScanned)parts.push(`閉じる直角輪郭 ${rcN}件`);
+      parts.push(`太線・密集部の余分な枝 ${dbN}件`);
+      status.textContent=`確認候補を検出しました（${parts.join(' ／ ')}）。確認用表示のみで自動適用・自動削除はしません。`;
+    }
+  },
+  _distPointToDbSuspect(pt,db){
+    const polys=db?.suspect_polylines||[];
+    let best=Infinity;
+    for(const poly of polys){
+      const d=this._distPointToPolyline(pt,poly);
+      if(d<best)best=d;
+    }
+    return best;
+  },
+  mergeDenseBranches(e,baseResult,dbData,job){
+    const dbItems=Array.isArray(dbData.items)?dbData.items:[];
+    const suspectRefToDbs=new Map();
+    const allRefToDbs=new Map();
+    const itemSets=new Map();
+    for(const db of dbItems){
+      const suspSet=new Set(),allSet=new Set();
+      for(const r of db.suspect_refs||[]){
+        const k=r.join(':');
+        suspSet.add(k);allSet.add(k);
+        if(!suspectRefToDbs.has(k))suspectRefToDbs.set(k,[]);
+        suspectRefToDbs.get(k).push(db);
+        if(!allRefToDbs.has(k))allRefToDbs.set(k,[]);
+        allRefToDbs.get(k).push(db);
+      }
+      for(const r of db.keep_refs||[]){
+        const k=r.join(':');
+        allSet.add(k);
+        if(!allRefToDbs.has(k))allRefToDbs.set(k,[]);
+        allRefToDbs.get(k).push(db);
+      }
+      itemSets.set(db,{suspSet,allSet});
+    }
+    const overlapTolVal=Number(document.getElementById('overlapTolerance')?.value)||0.25;
+    const paths=e?.doc?.paths||[];
+    const matchesSameSpot=(item,db)=>{
+      const sets=itemSets.get(db);
+      if(!sets||!item?.ref)return false;
+      const rk=item.ref.join(':');
+      const refk=item.reference?item.reference.join(':'):null;
+      const rkSusp=sets.suspSet.has(rk),rkAll=sets.allSet.has(rk);
+      const refkSusp=!!(refk&&sets.suspSet.has(refk)),refkAll=!!(refk&&sets.allSet.has(refk));
+      if(item.kind==='gap'||item.kind==='junction'){
+        if(!Array.isArray(item.points)||item.points.length<2)return false;
+        const tol=3.0;
+        if(rkSusp&&this._distPointToDbSuspect(item.points[0],db)<=tol)return true;
+        if(refkSusp&&this._distPointToDbSuspect(item.points[1],db)<=tol)return true;
+        return false;
+      }
+      if(item.kind==='overlap'){
+        if(!((rkSusp&&(!refk||refkAll))||(refkSusp&&rkAll)))return false;
+        if(!Array.isArray(item.points)||item.points.length<2)return false;
+        const pA=item.points[0],pB=item.points[item.points.length-1];
+        const pM=[(pA[0]+pB[0])*0.5,(pA[1]+pB[1])*0.5];
+        const tol=Math.max(4.5,overlapTolVal+2.0);
+        return this._distPointToDbSuspect(pA,db)<=tol&&this._distPointToDbSuspect(pM,db)<=tol&&this._distPointToDbSuspect(pB,db)<=tol;
+      }
+      if(item.kind==='short'||item.kind==='isolated'||item.kind==='duplicate'){
+        if(item.kind==='duplicate'){
+          if(!((rkSusp&&(!refk||refkAll))||(refkSusp&&rkAll)))return false;
+        }else if(!rkSusp){
+          return false;
+        }
+        const seg=paths[item.ref[0]]?.segments?.[item.ref[1]];
+        if(!seg||seg.type!=='line')return false;
+        const tol=3.0;
+        return this._distPointToDbSuspect(seg.p0,db)<=tol&&this._distPointToDbSuspect(seg.p1,db)<=tol;
+      }
+      return false;
+    };
+    let dedupExisting=0;
+    const isCoveredByDb=item=>{
+      if(!['short','overlap','isolated','duplicate','gap','junction'].includes(item.kind)||!item.ref)return false;
+      const rk=item.ref.join(':');
+      const refk=item.reference?item.reference.join(':'):null;
+      const candidates=new Set();
+      for(const db of suspectRefToDbs.get(rk)||[])candidates.add(db);
+      if(refk){
+        for(const db of suspectRefToDbs.get(refk)||[])candidates.add(db);
+      }
+      for(const db of candidates){
+        if(matchesSameSpot(item,db)){
+          db.dedupedFromExisting=true;
+          return true;
+        }
+      }
+      return false;
+    };
+    if(dbItems.length){
+      // Never allow batch deletion of whole segments that belong to any denseBranch suspect_refs.
+      const removedDelKeys=new Set(suspectRefToDbs.keys());
+      for(const k of ['short','overlap','isolated','duplicate','gap','junction']){
+        const keep=[];let removed=0;
+        for(const it of baseResult.buckets[k]||[]){
+          if(isCoveredByDb(it)){
+            removed++;dedupExisting++;
+            if(it.ref&&k!=='gap'&&k!=='junction')removedDelKeys.add(it.ref.join(':'));
+          }else keep.push(it);
+        }
+        baseResult.buckets[k]=keep;
+        baseResult[k]=Math.max(0,(baseResult[k]||0)-removed);
+        if(Array.isArray(baseResult.deletionRefs?.[k])){
+          baseResult.deletionRefs[k]=baseResult.deletionRefs[k].filter(r=>!removedDelKeys.has(r.join(':')));
+        }
+      }
+      const filteredBase=(baseResult.allItems||[]).filter(it=>!isCoveredByDb(it));
+      const rcHead=filteredBase.filter(it=>it.kind==='rectClosure');
+      const rest=filteredBase.filter(it=>it.kind!=='rectClosure');
+      baseResult.allItems=[...rcHead,...dbItems,...rest].slice(0,500);
+    }
+    baseResult.buckets.denseBranch=dbItems.slice(0,500);
+    baseResult.denseBranch=Number(dbData.count ?? dbItems.length)||0;
+    baseResult.denseBranchScanned=true;
+    baseResult.denseBranchSig=job.sig;
+    baseResult.denseBranchCrops=job.useFull?1:(job.crops.length||0);
+    baseResult.denseBranchDedupedExisting=dedupExisting;
+    baseResult.denseBranchTruncated=!!dbData.truncated;
+    baseResult.denseBranchElapsedMs=Math.round(performance.now()-job.t0);
+    baseResult.items=baseResult.allItems;
   },
   mergeRectClosures(e,baseResult,rcData,job){
     const rcItems=Array.isArray(rcData.items)?rcData.items:[];
@@ -430,7 +738,7 @@ window.DraftInspect={
     baseResult.items=baseResult.allItems;
   },
   filter(e){
-    if(e.busy||!e.inspection)return;
+    if(e.busy||!e.inspection||e.inspection.cadReviewScanned)return;
     e.setMode('select');
     const result=e.inspection,kind=document.getElementById('candidateFilter').value,list=document.getElementById('candidateList');
     result.batch=null;
@@ -438,19 +746,37 @@ window.DraftInspect={
     result.items.forEach((item,i)=>{
       const label=item.kind==='rectClosure'
         ?`${i+1}. 閉じる${item.shapeLabel||'直角輪郭'}・${item.subkindLabel||'接続欠落'} (隙間 ${Number(item.length).toFixed(1)} px / ${item.n_sides||4}辺)`
+        :item.kind==='denseBranch'
+        ?`${i+1}. ${item.subkindLabel||'太線・密集部の余分な枝'} (余分候補 ${item.suspect_count||1}本 / 残す主線 ${item.keep_count||0}本)`
         :`${i+1}. ${this.labels[item.kind]} (${item.length.toFixed(2)} px)`;
       list.add(new Option(label,String(i)));
     });
     list.selectedIndex=-1;
     const total=Object.keys(this.labels).reduce((n,k)=>n+(result[k]||0),0),displayedTotal=kind==='all'?total:(result[kind]||0);
     const rcPart=(result.rectClosureScanned||result.rectClosure>0)?`閉じる直角輪郭 ${result.rectClosure||0} / `:'';
+    const dbPart=(result.denseBranchScanned||result.denseBranch>0)?`太線・密集部の枝 ${result.denseBranch||0} / `:'';
     const rcTrunc=result.rectClosureTruncated?' ※閉じる直角輪郭は上限200件まで':'';
-    document.getElementById('candidateSummary').textContent=`${rcPart}短い線 ${result.short} / 完全重複 ${result.duplicate} / 部分重複 ${result.overlap} / 孤立 ${result.isolated} / 隙間 ${result.gap} / 接続不足 ${result.junction}件${displayedTotal>500?'（表示中の種類は先頭500候補まで）':''}${result.incomplete?' ※計算量の上限に達したため、一部の検索・件数は途中までです。':''}${rcTrunc}`;
+    const dbTrunc=result.denseBranchTruncated?' ※太線・密集部の枝は上限200件まで':'';
+    document.getElementById('candidateSummary').textContent=`${rcPart}${dbPart}短い線 ${result.short} / 完全重複 ${result.duplicate} / 部分重複 ${result.overlap} / 孤立 ${result.isolated} / 隙間 ${result.gap} / 接続不足 ${result.junction}件${displayedTotal>500?'（表示中の種類は先頭500候補まで）':''}${result.incomplete?' ※計算量の上限に達したため、一部の検索・件数は途中までです。':''}${rcTrunc}${dbTrunc}`;
     document.getElementById('candidateDetail').textContent='種類で絞って候補を選ぶと拡大します。検出だけでは図面を変更しません。';this.update(e);e.draw();
   },
   focus(e,index){
     if(e.busy||!e.inspection||index<0||index>=e.inspection.items.length)return;
     const result=e.inspection,item=result.items[index];result.batch=null;result.index=index;e.setMode('select');
+    if(item.kind==='cadReview'){
+      e.selected.clear();e.anchors.clear();
+      const hole=item.subkind==='hole_row',r=e.canvas.getBoundingClientRect();
+      const [x,y]=item.center;
+      const span=hole?2*(item.pitch+item.radius+12):110;
+      e.view.scale=Math.max(.005,Math.min(9,(r.width-36)/span,(r.height-36)/span));
+      e.view.x=r.width/2-x*e.view.scale;e.view.y=r.height/2-y*e.view.scale;
+      document.getElementById('candidateList').value=String(index);
+      const detail=hole
+        ?`${item.fragment_refs.length?'赤紫の断片が置換対象です。':'原図にのみ線跡があります。'}青緑は基準穴、橙の点線は復元案です。ピッチ ${item.pitch.toFixed(1)} px、円周の線跡 ${Math.round(item.ring_coverage*100)}%。`
+        :`赤紫の枝を省き、青緑の主線だけで描き直すと原図との差が局所的に${Math.round(item.confidence*100)}%減ります。`;
+      document.getElementById('candidateDetail').textContent=`${index+1}/${result.items.length} ${detail} ${item.blocked||'適用後は Ctrl+Z で元に戻せます。'}`;
+      e.update();e.draw();return;
+    }
     if(item.kind==='rectClosure'){
       e.selected.clear();e.anchors.clear();
       const cb=item.contour_bbox||item.bridge_bbox,bb=item.bridge_bbox||cb;
@@ -477,6 +803,24 @@ window.DraftInspect={
       e.update();e.draw();
       return;
     }
+    if(item.kind==='denseBranch'){
+      e.selected.clear();e.anchors.clear();
+      const sb=item.site_bbox||item.bbox||[0,0,20,20];
+      const sw=sb[2]-sb[0],sh=sb[3]-sb[1];
+      const pad=Math.max(48,Math.max(sw,sh)*0.65);
+      const b=[sb[0]-pad,sb[1]-pad,sb[2]+pad,sb[3]+pad];
+      const r=e.canvas.getBoundingClientRect();
+      e.view.scale=Math.max(.005,Math.min(8,(r.width-48)/Math.max(60,b[2]-b[0]),(r.height-48)/Math.max(60,b[3]-b[1])));
+      e.view.x=r.width/2-(b[0]+b[2])/2*e.view.scale;e.view.y=r.height/2-(b[1]+b[3])/2*e.view.scale;
+      document.getElementById('candidateList').value=String(index);
+      const notes=[];
+      if(item.is_partial_overlap)notes.push('重複区間のみ強調・線全体は一括削除対象外');
+      if(item.dedupedFromExisting)notes.push('同一箇所の既存候補を統合済み');
+      const dedupNote=notes.length?`（${notes.join('／')}）`:'';
+      document.getElementById('candidateDetail').textContent=`${index+1}/${result.items.length} ${item.subkindLabel||'太線・密集部の余分な枝'}：${item.reason_ja||''}（余分候補 ${item.suspect_count||1}本 ／ 残す主線 ${item.keep_count||0}本）${dedupNote}。赤紫が余分と疑われる枝、青緑が残すべき主線です。確認用表示のみで自動削除・一括削除はしません。`;
+      e.update();e.draw();
+      return;
+    }
     e.selected.add(item.ref.join(':'));
     const s=e.doc.paths[item.ref[0]].segments[item.ref[1]],b=item.points?[Math.min(...item.points.map(p=>p[0])),Math.min(...item.points.map(p=>p[1])),Math.max(...item.points.map(p=>p[0])),Math.max(...item.points.map(p=>p[1]))]:e.bounds(s),r=e.canvas.getBoundingClientRect();
     e.view.scale=Math.max(.005,Math.min(8,(r.width-40)/Math.max(40,b[2]-b[0]+30),(r.height-40)/Math.max(40,b[3]-b[1]+30)));
@@ -489,14 +833,31 @@ window.DraftInspect={
     e.update();e.draw();
   },
   update(e){
-    if(e?.inspection?.rectClosureScanned&&e.inspection.rectClosureSig&&e.inspection.rectClosureSig!==this.diffDocSignature(e)){
+    const curSig=(e?.inspection?.rectClosureScanned||e?.inspection?.denseBranchScanned||e?.inspection?.cadReviewScanned)?this.diffDocSignature(e):null;
+    if((e?.inspection?.cadReviewScanned&&e.inspection.cadSig!==curSig)
+      ||(e?.inspection?.rectClosureScanned&&e.inspection.rectClosureSig&&e.inspection.rectClosureSig!==curSig)
+      ||(e?.inspection?.denseBranchScanned&&e.inspection.denseBranchSig&&e.inspection.denseBranchSig!==curSig)){
       this.reset(e,'図面が変更されたため点検候補をクリアしました。再検出してください。');
     }
     const busy=e.busy||!e.doc,result=e.inspection;
     const resultsBox=document.getElementById('inspectionResults');
-    if(resultsBox)resultsBox.hidden=!result;
-    for(const id of ['scanCandidates','shortThreshold','gapThreshold','inspectRectClosure','inspectGaps','inspectOverlap','overlapTolerance','inspectIsolated','isolationDistance','inspectJunctions','inspectContinuity']){const n=document.getElementById(id);if(n)n.disabled=busy;}
-    const item=result?.items[result.index],segment=(item&&item.kind!=='rectClosure'&&item.ref)?e.doc.paths[item.ref[0]]?.segments?.[item.ref[1]]:null;
+    if(resultsBox){resultsBox.hidden=!result;resultsBox.classList.toggle('cad-review',!!result?.cadReviewScanned);}
+    const cadScan=document.getElementById('scanCadReview');
+    if(cadScan){
+      cadScan.disabled=busy||!e.background||!window.requestDraftDenseBranches;
+      const label=result?.cadReviewScanned?'復元案を閉じる':'穴列・交差部の復元案';
+      if(cadScan.textContent!==label)cadScan.textContent=label;
+      cadScan.title=result?.cadReviewScanned?'候補の一覧と強調表示を消します。':'原図と照合して、欠けた円と太い交差部の整理案を表示します。図面は変更しません。';
+    }
+    for(const id of ['scanCandidates','shortThreshold','gapThreshold','inspectRectClosure','inspectDenseBranches','inspectGaps','inspectOverlap','overlapTolerance','inspectIsolated','isolationDistance','inspectJunctions','inspectContinuity']){const n=document.getElementById(id);if(n)n.disabled=busy;}
+    const item=result?.items[result.index],segment=(item&&!['rectClosure','denseBranch'].includes(item.kind)&&item.ref)?e.doc.paths[item.ref[0]]?.segments?.[item.ref[1]]:null;
+    const applyCad=document.getElementById('applyCadProposal');
+    applyCad.hidden=item?.kind!=='cadReview'||!!item.blocked||e.mode!=='select';
+    applyCad.disabled=busy||applyCad.hidden;
+    if(!applyCad.hidden){
+      applyCad.textContent=item.subkind==='junction'?`赤紫の枝 ${item.suspect_refs.length}本を削除`
+        :item.fragment_refs.length?`断片 ${item.fragment_refs.length}本を円に置換`:'この位置に円を追加';
+    }
     document.getElementById('moveGapEndpoint').disabled=busy||!['gap','junction'].includes(item?.kind)||segment?.type!=='line';
     document.getElementById('trimOverlap').disabled=busy||item?.kind!=='overlap';
     document.getElementById('editCandidateArc').disabled=busy||segment?.type!=='arc';
@@ -511,6 +872,7 @@ window.DraftInspect={
     const hint=document.getElementById('candidateBatchHint');
     if(!result)hint.textContent='検出後、種類で絞ってまとめて選択できます。選択しただけでは削除しません。';
     else if(kind==='rectClosure')hint.textContent='「あと1か所で閉じる直角輪郭」は確認用表示のみ（自動適用・一括削除の対象外）です。';
+    else if(kind==='denseBranch')hint.textContent='「太線・密集部の余分な枝」は確認用表示のみ（自動削除・一括削除の対象外）です。赤紫＝余分候補、青緑＝残す主線を確認してください。';
     else if(!['all','short','isolated','duplicate'].includes(kind))hint.textContent='この種類は一括削除の対象外です。隙間・接続不足は補修、部分重複は「重複区間を削除」を使ってください。';
     else{
       const breakdown=kind==='all'
@@ -932,6 +1294,31 @@ window.DraftInspect={
     const item=e.inspection?.items[e.inspection.index];
     if(!item||e.mode!=='select')return;
     const scale=e.view.scale;
+    if(item.kind==='cadReview'){
+      c.save();c.lineCap='round';
+      const drawRef=([pi,si],color)=>{
+        const seg=e.doc.paths[pi]?.segments[si];if(!seg)return;
+        c.beginPath();c.strokeStyle=color;c.lineWidth=2.7/scale;
+        if(seg.type==='arc'){
+          const rad=Math.PI/180;
+          c.arc(...seg.center,seg.radius,seg.start_deg*rad,(seg.start_deg+seg.extent_deg)*rad,seg.extent_deg<0);
+        }
+        else if(seg.type==='line'){c.moveTo(...seg.p0);c.lineTo(...seg.p1);}
+        c.stroke();
+      };
+      c.setLineDash([]);
+      for(const ref of item.support_refs||item.keep_refs||[])drawRef(ref,'#0d9488');
+      if(item.subkind==='hole_row'){
+        c.beginPath();c.arc(...item.center,item.radius,0,2*Math.PI);
+        c.strokeStyle='rgba(255,255,255,.8)';c.lineWidth=5/scale;c.stroke();
+        for(const ref of item.fragment_refs)drawRef(ref,'#e11d48');
+        c.beginPath();c.arc(...item.center,item.radius,0,2*Math.PI);
+        c.setLineDash([6/scale,4/scale]);c.strokeStyle='#e45c10';c.lineWidth=3/scale;c.stroke();
+      }else{
+        for(const ref of item.suspect_refs)drawRef(ref,'#e11d48');
+      }
+      c.restore();return;
+    }
     if(item.kind==='rectClosure'){
       const poly=item.closed_polygon||[];
       const contour=item.contour_polyline||[];
@@ -1000,6 +1387,69 @@ window.DraftInspect={
         const cy=(bb&&Math.abs(bb[3]-cb[3])<24/scale)?cb[1]-bh-8/scale:cb[3]+8/scale;
         const cx=(bb&&Math.abs(cy-(bb[1]-bh-8/scale))<bh*1.4)?Math.max(cb[0],bb[2]+12/scale):cb[0];
         drawBadge(`閉じる輪郭（${item.shapeLabel||'直角輪郭'}・${item.n_sides||4}辺）`,cx,cy,'#0d9488');
+      }
+      c.restore();
+      return;
+    }
+    if(item.kind==='denseBranch'){
+      const keeps=item.keep_polylines||[];
+      const suspects=item.suspect_polylines||[];
+      const sb=item.site_bbox||item.bbox;
+      c.save();
+      c.lineCap='round';c.lineJoin='round';
+      // 1. Primary main lines to KEEP highlighted in crisp teal (#0d9488) with soft translucent halo
+      for(const poly of keeps){
+        if(!Array.isArray(poly)||poly.length<2)continue;
+        c.strokeStyle='rgba(13,148,136,0.22)';c.lineWidth=8/scale;c.setLineDash([]);
+        c.beginPath();c.moveTo(poly[0][0],poly[0][1]);
+        for(let k=1;k<poly.length;k++)c.lineTo(poly[k][0],poly[k][1]);
+        c.stroke();
+        c.strokeStyle='#0d9488';c.lineWidth=2.6/scale;
+        c.beginPath();c.moveTo(poly[0][0],poly[0][1]);
+        for(let k=1;k<poly.length;k++)c.lineTo(poly[k][0],poly[k][1]);
+        c.stroke();
+      }
+      // 2. Subtle dashed crimson guide box around the site so tiny branches stand out immediately
+      if(sb){
+        const pad=8/scale;
+        c.fillStyle='rgba(225,29,72,0.06)';
+        c.fillRect(sb[0]-pad,sb[1]-pad,sb[2]-sb[0]+pad*2,sb[3]-sb[1]+pad*2);
+        c.strokeStyle='rgba(225,29,72,0.55)';c.lineWidth=1.3/scale;c.setLineDash([4/scale,3/scale]);
+        c.strokeRect(sb[0]-pad,sb[1]-pad,sb[2]-sb[0]+pad*2,sb[3]-sb[1]+pad*2);
+        c.setLineDash([]);
+      }
+      // 3. Suspected extra branches highlighted boldly on top in crimson/magenta (#e11d48) with white halo + endpoint markers
+      for(const poly of suspects){
+        if(!Array.isArray(poly)||poly.length<2)continue;
+        c.strokeStyle='rgba(255,255,255,0.95)';c.lineWidth=6.5/scale;c.setLineDash([]);
+        c.beginPath();c.moveTo(poly[0][0],poly[0][1]);
+        for(let k=1;k<poly.length;k++)c.lineTo(poly[k][0],poly[k][1]);
+        c.stroke();
+        c.strokeStyle='#e11d48';c.lineWidth=3.4/scale;c.setLineDash([]);
+        c.beginPath();c.moveTo(poly[0][0],poly[0][1]);
+        for(let k=1;k<poly.length;k++)c.lineTo(poly[k][0],poly[k][1]);
+        c.stroke();
+        for(const pt of [poly[0],poly[poly.length-1]]){
+          c.beginPath();c.arc(pt[0],pt[1],3.4/scale,0,Math.PI*2);
+          c.fillStyle='#ffffff';c.fill();
+          c.strokeStyle='#e11d48';c.lineWidth=1.8/scale;c.stroke();
+        }
+      }
+      // 4. Two distinct non-overlapping badges: suspect extra branches (crimson) vs kept main lines (teal)
+      const drawBadge=(text,x,y,bg)=>{
+        const fs=12/scale,padX=6/scale,padY=3/scale;
+        c.font=`600 ${fs}px system-ui,sans-serif`;
+        const tw=c.measureText(text).width;
+        c.fillStyle=bg;c.fillRect(x,y,tw+padX*2,fs+padY*2);
+        c.fillStyle='#ffffff';c.textBaseline='top';c.textAlign='left';
+        c.fillText(text,x+padX,y+padY);
+      };
+      if(sb){
+        const fs=12/scale,bh=fs+6/scale;
+        drawBadge(`余分な枝候補（${item.suspect_count||suspects.length}本）`,sb[0]-8/scale,sb[1]-bh-12/scale,'#e11d48');
+        if(keeps.length){
+          drawBadge(`残す主線（${item.keep_count||keeps.length}本）`,sb[0]-8/scale,sb[3]+12/scale,'#0d9488');
+        }
       }
       c.restore();
       return;

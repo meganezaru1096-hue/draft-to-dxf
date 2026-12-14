@@ -2,7 +2,7 @@
   "parity_diagnostics.py": "e42ecd35ff31bfb79899b10883a0edf005bd8acfbeec1774b1f02a4f95eeec5e",
   "contour_compat.py": "1b4ca7b6e84a316ce1619b38c359caf13792bd76ddb0d85e7c69d65231a9bd43",
   "rotation_compat.py": "93e5c53e4ea840bba292534f60b4882180c18c4911cb5bc93d25e8b94627e75e",
-  "document_bridge.py": "7e88876a56a0a7caaed19c1e3798d44fbd7720f5bafdf8436004da1312a1edfc",
+  "document_bridge.py": "30f707f95e5e966ba91193c2508a6b8bf824bba3a77f629837a3709d4f948469",
   "ml_bridge_runtime.py": "a9f00f33d3b0dd2b469795367156af908bd94ccbdae15367f712479a8185dbe9",
   "sketch2vec/__init__.py": "4f54017d24a11d6852c959b36fb960bfd02652b90b3927ba216914da85c7da44",
   "sketch2vec/params.py": "481115988c68bb9e935ba1c13e1c880757ee163d892c4dc558a3828047302f6f",
@@ -24,5 +24,9 @@
   "sketch2vec/vector_ml.py": "08667ae87df53ea67e744e7c95a008848146c46a46f79b6be57056119e5e2dd4",
   "sketch2vec/diff_inspect.py": "2a6955fcb77902c4135f2308ddc23c349e4f6bf0f7d484849953f4bb3ab4306b",
   "sketch2vec/rect_closure.py": "27c1e670903ac6f2049cd0f5be645d2f971fc0d35dcf2067c759ebb11c8f51e2",
+  "sketch2vec/dense_branches.py": "33f09b4cfce6529497f32aa37ea83a9d35fe9b84b93f878c75465ca3cf75ef67",
+  "sketch2vec/hole_pattern_review.py": "e75f52702262c56927aee03a1e889c015bc63ef82e54ab29fcd8f6ff42047da4",
+  "sketch2vec/junction_reprojection.py": "b314ce5c8bcded8b5aa2d24a95f703983870816c98950d56cd779576113c5f0b",
+  "sketch2vec/cad_review.py": "18f16c9b5802b103d9be4944d80d2f6f47543f392baebb15d3b05d72a3bc024c",
   "vector_layer_models.json": "26ce2202a63258ef399772e6c9a15ece62ccba0f6e1b9d435d41c6f193944024"
 }
