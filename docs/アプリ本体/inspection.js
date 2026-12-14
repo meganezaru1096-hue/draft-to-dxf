@@ -552,7 +552,7 @@ window.DraftInspect={
       list.replaceChildren();
       items.forEach((it,i)=>list.add(new Option(`${i+1}. ${it.subkind==='hole_row'
         ?'穴列の円を復元　直径 '+(it.radius*2).toFixed(1)+' px'
-        :'交差部を整理　枝 '+it.suspect_refs.length+' 本'}`,String(i))));
+        :'交差部を整理　枝 '+it.suspect_refs.length+' 本'}${it.blocked?'（手動確認）':''}`,String(i))));
       list.selectedIndex=-1;
       const summary=`復元案：穴列 ${holes}件 ／ 交差部 ${items.length-holes}件${data.truncated?'（検索上限に達したため一部のみ）':''}`;
       document.getElementById('candidateSummary').textContent=summary;
@@ -771,7 +771,7 @@ window.DraftInspect={
       e.view.scale=Math.max(.005,Math.min(9,(r.width-36)/span,(r.height-36)/span));
       e.view.x=r.width/2-x*e.view.scale;e.view.y=r.height/2-y*e.view.scale;
       document.getElementById('candidateList').value=String(index);
-      const detail=hole
+      const detail=item.blocked?'手動確認：':hole
         ?`${item.fragment_refs.length?'赤紫の断片が置換対象です。':'原図にのみ線跡があります。'}青緑は基準穴、橙の点線は復元案です。ピッチ ${item.pitch.toFixed(1)} px、円周の線跡 ${Math.round(item.ring_coverage*100)}%。`
         :`赤紫の枝を省き、青緑の主線だけで描き直すと原図との差が局所的に${Math.round(item.confidence*100)}%減ります。`;
       document.getElementById('candidateDetail').textContent=`${index+1}/${result.items.length} ${detail} ${item.blocked||'適用後は Ctrl+Z で元に戻せます。'}`;

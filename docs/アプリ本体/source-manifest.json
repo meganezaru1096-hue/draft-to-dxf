@@ -24,9 +24,9 @@
   "sketch2vec/vector_ml.py": "08667ae87df53ea67e744e7c95a008848146c46a46f79b6be57056119e5e2dd4",
   "sketch2vec/diff_inspect.py": "2a6955fcb77902c4135f2308ddc23c349e4f6bf0f7d484849953f4bb3ab4306b",
   "sketch2vec/rect_closure.py": "27c1e670903ac6f2049cd0f5be645d2f971fc0d35dcf2067c759ebb11c8f51e2",
-  "sketch2vec/dense_branches.py": "33f09b4cfce6529497f32aa37ea83a9d35fe9b84b93f878c75465ca3cf75ef67",
-  "sketch2vec/hole_pattern_review.py": "e75f52702262c56927aee03a1e889c015bc63ef82e54ab29fcd8f6ff42047da4",
+  "sketch2vec/dense_branches.py": "e51b00b8553d359793c44a3e47cefb81824254c765a98da707e7ec3d0260004d",
+  "sketch2vec/hole_pattern_review.py": "d8be6840241b44668fe9fd18fbd6ce5cb237a40adcb1199ede4664103f6ec907",
   "sketch2vec/junction_reprojection.py": "b314ce5c8bcded8b5aa2d24a95f703983870816c98950d56cd779576113c5f0b",
-  "sketch2vec/cad_review.py": "18f16c9b5802b103d9be4944d80d2f6f47543f392baebb15d3b05d72a3bc024c",
+  "sketch2vec/cad_review.py": "afa09ef6334a1cb2398cc43935f37951f49f667c353d13cdb727f91b14940567",
   "vector_layer_models.json": "26ce2202a63258ef399772e6c9a15ece62ccba0f6e1b9d435d41c6f193944024"
 }
