@@ -289,6 +289,10 @@ input::placeholder{color:#869898}
 .tool-body #scanOriginalDiff:not(:disabled){background:#e8f5f1;border-color:#84c0b1;color:#0e5a50;font-weight:600;flex:1 1 auto}
 .tool-body #scanOriginalDiff:not(:disabled):hover{background:#d7efe8}
 .tool-body #scanCadReview{flex:1 1 auto}
+.tool-body #scanLocalCad{flex:1 1 100%}
+#scanLocalCad[aria-pressed="true"]{background:var(--accent);color:white}
+#preview.cad-scope{cursor:crosshair}
+#preview[data-mode="drawTrace"]:not(.is-panning){cursor:crosshair}
 #inspectionResults.cad-review .standard-inspection{display:none}
 #applyCadProposal:not([hidden]){width:100%;margin-top:6px;color:white;background:var(--accent);border-color:var(--accent)}
 #applyCadProposal:not([hidden]):hover{background:var(--accent-hover)}

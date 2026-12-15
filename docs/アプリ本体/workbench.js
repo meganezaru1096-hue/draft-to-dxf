@@ -42,7 +42,7 @@
       };
       e.setMode=value=>{
         e.trimDraft=null;mode(value);
-        const key={drawLine:'draw',drawCircle:'draw',drawArc:'draw',endpoint:'endpoint',extend:'extend',trimLine:'cut',partialRepair:'partialRepair',measure:'measure'}[e.mode];
+        const key={drawLine:'draw',drawTrace:'draw',drawCircle:'draw',drawArc:'draw',endpoint:'endpoint',extend:'extend',trimLine:'cut',partialRepair:'partialRepair',measure:'measure'}[e.mode];
         if(key)DraftLayout.reveal(key,false);
       };
       const commit=DraftMeasure.commit.bind(DraftMeasure);

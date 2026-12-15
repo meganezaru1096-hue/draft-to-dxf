@@ -60,7 +60,7 @@ function deskewCanvasInWorker(canvas,dpi,noise,token,options={}){
   });
 }
 window.workerSource=null;window.workerRuntimeParts=null;window.workerAppParts=null;
-window.probeState={ready:false,results:[],errors:[]};
+window.probeState={ready:false,results:[],errors:[],enableWhitebandGuard:true,whitebandGuardTestOpts:null};
 const logLines=[];
 function appendLog(text){
   const parts=String(text).split('\n');
@@ -72,7 +72,7 @@ const editor=window.draftEditor=new DraftEditor(document.getElementById('preview
   if(!recovering&&message.action!=='historyRestore')DraftHistory.begin(editor,DraftCommandLabel(message));
   editor.lastRequest={...message};
   setBusy(true);
-  const transfer=[message.pixels,message.aiInkBytes,message.aiSkelBytes,message.aiOriginalBytes].filter(v=>v instanceof ArrayBuffer);
+  const transfer=[message.pixels,message.aiInkBytes,message.aiSkelBytes,message.aiOriginalBytes,message.aiJuncBytes,message.aiCurveBytes,message.aiSemanticBytes].filter(v=>v instanceof ArrayBuffer);
   worker.postMessage(message,[...new Set(transfer)]);
 });
 let pendingProject=null,nextMetadata=null,lastDeskewStatusNote='';
@@ -213,6 +213,7 @@ function bindWorker(){
         window.DraftLayout?.switchPane('edit');
       }else{
         editor.acceptEdit(data.response);
+        if(data.response.regionStats)window.probeState.lastRegionStats=data.response.regionStats;
       }
       setBusy(false);
       lastDeskewStatusNote='';
@@ -474,6 +475,8 @@ async function convertSelected(eventOrOptions=null){
       preDeskewInfo:deskewInfo,
       postRotate:postRotatePlan,
       ocrTextBoxes,
+      enableWhitebandGuard:!!window.probeState?.enableWhitebandGuard,
+      whitebandGuardTestOpts:window.probeState?.whitebandGuardTestOpts||null,
       ...(canvas.draftNativePaths?{nativePaths:canvas.draftNativePaths,background:canvas.toDataURL('image/png')}:{})
     },transfers);
   }catch(error){

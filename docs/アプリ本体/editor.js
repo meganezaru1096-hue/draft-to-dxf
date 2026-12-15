@@ -31,7 +31,7 @@ window.DraftEditor = class {
     DraftExtend.reset(this);this.stopBrush();this.cyclePick=null;this.hoverKey=null;this.moveSnap=null;
     DraftCut.reset(this);
     window.DraftBridgeProposals?.reset(this);
-    this.drawPoints=[];this.drawHover=null;
+    this.drawPoints=[];this.drawHover=null;DraftDraw.resetTrace(this);
     this.pendingTexts=null;this.doc={width:r.width,height:r.height,paths:DraftPaths.normalize(r.paths),texts:window.DraftTexts?DraftTexts.validate(r.texts):[]};this.baselineTexts=structuredClone(r.baselineTexts||this.doc.texts);this.name=name;this.dpi=dpi;
     this.undo=this.redo=false;this.dirty=dirty;this.selected.clear();this.anchors.clear();this.editSeq=0;
     if(background&&background===this.backgroundData&&this.background){
@@ -49,7 +49,7 @@ window.DraftEditor = class {
     this.lastRequest=null;this.arcRef=null;this.pendingRotationMeta=null;this.hoverKey=null;this.moveSnap=null;
     this.stopBrush();this.cyclePick=null;
     DraftEndpoint.reset(this);DraftExtend.reset(this);DraftCut.reset(this);window.DraftBridgeProposals?.reset(this);
-    this.drawPoints=[];this.drawHover=null;
+    this.drawPoints=[];this.drawHover=null;DraftDraw.resetTrace(this);
     const resized=this.doc.width!==p.width||this.doc.height!==p.height;
     const bgChanged=p.background!==this.backgroundData;
     const rotChanged=(p.backgroundTurns??0)!==(this.backgroundTurns??0)||JSON.stringify(p.backgroundTransform??null)!==JSON.stringify(this.backgroundTransform??null);
@@ -88,7 +88,7 @@ window.DraftEditor = class {
     this.doc._spatialCache=null;
     this.undo=response.undo;this.redo=response.redo;
     this.selected=new Set((response.selected||[]).map(ref=>ref.join(':')));
-    this.anchors.clear();this.drawPoints=[];this.drawHover=null;this.arcRef=null;
+    this.anchors.clear();this.drawPoints=[];this.drawHover=null;this.arcRef=null;DraftDraw.resetTrace(this);
     this.dirty=true;this.editSeq=(this.editSeq||0)+1;
     DraftInspect.resetDiff?.(this,'図面を編集したため差分候補をクリアしました。「原図との差分を検出」で再検出してください。');
     if(DraftInspect.refreshAfterEdit)DraftInspect.refreshAfterEdit(this);
@@ -104,7 +104,7 @@ window.DraftEditor = class {
     this.drag=null;this.stopBrush();this.cyclePick=null;this.hoverKey=null;this.moveSnap=null;
     DraftCut.reset(this);DraftEndpoint.reset(this);DraftExtend.reset(this);
     this.mode=mode;document.getElementById('mode').value=mode;
-    this.drawPoints=[];this.drawHover=null;this.selected.clear();this.anchors.clear();
+    this.drawPoints=[];this.drawHover=null;this.selected.clear();this.anchors.clear();DraftDraw.resetTrace(this);
     this.update();this.draw();
   }
   setBusy(v){this.busy=v;this.update();}
@@ -304,7 +304,7 @@ window.DraftEditor = class {
         c.save();c.strokeStyle=this.altSubtract?'#dc2626':'#0057d9';c.lineWidth=1.5/v.scale;c.beginPath();c.arc(wp[0],wp[1],4/v.scale,0,Math.PI*2);c.stroke();c.restore();
       }
     }
-    if(this.drag&&!this.drag.pan&&!this.drag.move&&!this.drag.paint&&['select','region','partialRepair'].includes(this.mode)){
+    if(this.drag&&!this.drag.pan&&!this.drag.move&&!this.drag.paint&&['select','region','partialRepair','cadScope'].includes(this.mode)){
       const a=this.world(this.drag.start),b=this.world(this.drag.last);
       const boxMode=this.resolveBoxMode(this.drag.start,this.drag.last);
       const isTouch=this.mode==='select'&&boxMode==='touch';
@@ -435,6 +435,10 @@ window.DraftEditor = class {
   }
   choose(start,end,add,cycle=false,subtract=false){
     if(this.busy)return;
+    if(this.mode==='cadScope'){
+      DraftInspect.scanBox(this,this.world(start),this.world(end));
+      return;
+    }
     if(this.mode==='partialRepair'){
       if(Math.hypot(end[0]-start[0],end[1]-start[1])<4)window.DraftPartialRepair?.pick(this,this.world(end));
       else window.DraftPartialRepair?.box(this,this.world(start),this.world(end),add);
@@ -580,7 +584,7 @@ window.DraftEditor = class {
         const nextHover=canMove?null:this.nearestKeyAt(worldPt);
         if(nextHover!==this.hoverKey){this.hoverKey=nextHover;needDraw=true;}
       }else if(this.hoverKey){this.hoverKey=null;needDraw=true;}
-      if(this.doc&&!this.busy&&DraftDraw.active(this)){this.drawHover=DraftDraw.snap(this,worldPt);needDraw=true;}
+      if(this.doc&&!this.busy&&DraftDraw.active(this)&&this.mode!=='drawTrace'){this.drawHover=DraftDraw.snap(this,worldPt);needDraw=true;}
       if(this.doc&&!this.busy&&this.mode==='endpoint'){DraftEndpoint.hover(this,worldPt);needDraw=true;}
       if(this.doc&&!this.busy&&this.mode==='extend'){DraftExtend.hover(this,worldPt);needDraw=true;}
       if(this.doc&&!this.busy&&this.mode==='measure'){DraftMeasure.hover?.(this,worldPt);needDraw=true;}
@@ -617,7 +621,8 @@ window.DraftEditor = class {
       else if(this.comparing){document.getElementById('compareBefore').click();}
       else if(this.pendingPreview){DraftWorkflow.cancel(this);}
       else if(window.DraftBridgeProposals?.active()){DraftBridgeProposals.reset(this);}
-      else if(this.drawPoints.length){DraftDraw.cancel(this);}
+      else if(this.drawPoints.length||this.lineTrace){DraftDraw.cancel(this);}
+      else if(this.mode==='drawTrace'){this.setMode('drawLine');}
       else if(this.cutDraft){DraftCut.reset(this);}
       else if(this.endpointDraft){DraftEndpoint.reset(this);}
       else if(this.extendDraft){DraftExtend.reset(this);}
@@ -635,9 +640,13 @@ window.DraftEditor = class {
       // A modified save binding also works from document input fields.
       if(action==='saveProject'&&ctrl){e.preventDefault();if(!e.repeat)DraftSettings.run(action,this);return;}
       if(typing(e.target))return;
+      if(e.key==='Enter'&&this.mode==='drawTrace'&&this.lineTrace&&!e.repeat&&!ctrl&&!e.altKey&&!e.shiftKey&&
+        (e.target===canvas||e.target===document.body)){
+        e.preventDefault();DraftDraw.applyTrace(this);return;
+      }
       // Handle active tool draft cancellation regardless of canvas focus.
       if(!e.repeat&&(DraftSettings.is(e,'delete')||DraftSettings.is(e,'undo'))){
-        if(DraftDraw.active(this)&&this.drawPoints.length){e.preventDefault();DraftDraw.cancel(this);return;}
+        if(DraftDraw.active(this)&&(this.drawPoints.length||this.lineTrace)){e.preventDefault();DraftDraw.cancel(this);return;}
         if(this.mode==='endpoint'&&this.endpointDraft){e.preventDefault();DraftEndpoint.reset(this);DraftEndpoint.update(this);this.draw();return;}
         if(this.mode==='extend'&&this.extendDraft){e.preventDefault();DraftExtend.reset(this);DraftExtend.update(this);this.draw();return;}
         if(DraftCut.active(this)&&this.cutDraft){e.preventDefault();DraftCut.reset(this);DraftCut.update(this);this.draw();return;}

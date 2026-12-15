@@ -152,7 +152,7 @@ window.DraftWorkflow={
           else aiRepair={aiOriginalBytes:(aiRes.normalizedOriginalU8||srcGray).buffer};
         }finally{e.setBusy(false);}
       }
-      e.send({kind:'region',width:w,height:h,pixels,channels,aiPreprocessed:useAi,drawingMode,aiJuncBytes,aiCurveBytes,aiSemanticBytes,aiUpstreamOptions,...aiRepair,box:b,offset:[x,y],protection:e.protection,noise:Number(document.getElementById('regionNoise').value),dpi:Number(document.getElementById('dpi').value)||e.dpi||300});
+      e.send({kind:'region',width:w,height:h,pixels,channels,aiPreprocessed:useAi,drawingMode,aiJuncBytes,aiCurveBytes,aiSemanticBytes,aiUpstreamOptions,...aiRepair,box:b,offset:[x,y],protection:e.protection,noise:Number(document.getElementById('regionNoise').value),dpi:Number(document.getElementById('dpi').value)||e.dpi||300,enableWhitebandGuard:!!window.probeState?.enableWhitebandGuard,whitebandGuardTestOpts:window.probeState?.whitebandGuardTestOpts||null});
       document.getElementById('status').textContent=useAi?'指定範囲を高精度変換で再変換しています…':'指定範囲を再変換しています…';
     }catch(error){document.getElementById('regionHint').textContent=error.message;}
   },

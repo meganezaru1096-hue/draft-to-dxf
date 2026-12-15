@@ -319,6 +319,11 @@
   cadScan.type='button';cadScan.id='scanCadReview';cadScan.disabled=true;
   cadScan.title='原図と照合して、欠けた円と太い交差部の整理案を表示します。図面は変更しません。';
   el('scanCandidates').after(cadScan);
+  const localScan=make('button','','範囲を囲んで主線・枝を点検');
+  localScan.id='scanLocalCad';localScan.type='button';localScan.disabled=true;
+  localScan.title='図面上をドラッグして、途切れた主線と太線の枝を原図と照合します。';
+  cadScan.after(localScan);
+  el('mode').add(new Option('範囲点検','cadScope'));
   const filterLabel=el('candidateFilter').closest('label');
   const filterRow=make('div','toolbar inspection-filter-row');
   filterRow.append(filterLabel);
@@ -647,9 +652,14 @@
       const cycleNote=e.cyclePick?.total>1?` · 重なり ${e.cyclePick.index}/${e.cyclePick.total}`:'';
       selectionInfo.textContent=refs.length?`${refs.length}個選択 · 直線${lines} / 円弧${arcs}${ellipses?' / 楕円'+ellipses:''}${cycleNote}`:'線を選ぶと修正できます';
       if(mode==='partialRepair')modeBadge.textContent='部分修復';
+      if(mode==='drawTrace')modeBadge.textContent='下絵から直線';
       const source=mode==='partialRepair'?'partialRepairHint':mode==='endpoint'?'endpointHint':mode==='extend'?'extendHint':mode==='trimLine'?'cutHint':mode.startsWith('draw')?'drawHint':mode==='measure'?'measureResult':null;
       const undoKey=window.DraftSettings?.key('undo');
       hint.textContent=source?el(source).textContent:'Altでなぞり選択 / ドラッグで吸着移動（Shiftで直交） / Ctrlで追加 / Ctrl＋Altで重なり順送り / '+(undoKey?undoKey+'で元に戻す':'元に戻すで取消');
+      if(mode==='cadScope'){
+        modeBadge.textContent='範囲点検';
+        hint.textContent='点検する場所をドラッグで囲む / Escで中止';
+      }
       if(e.altPainting&&mode==='select'){
         modeBadge.textContent=e.altSubtract?'なぞり解除':'なぞり選択';
         hint.textContent=e.altSubtract?'Alt＋Shiftを押したまま線をなぞると選択解除 / 離すと終了':'Altを押したまま線をなぞると追加選択 / Shift併用で解除 / 離すと終了';

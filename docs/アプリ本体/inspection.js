@@ -29,7 +29,13 @@ window.DraftInspect={
         e.update();e.draw();return;
       }
       e.send({kind:'edit',action:'applyCadProposal',revision:e.revision,scanId:result.scanId,
-        candidateIndex:result.index,label:item.subkind==='hole_row'?'穴列の円の復元':'交差部の枝の削除'});
+        candidateIndex:result.index,label:item.subkind==='main_gap'?'主線の接続':item.subkind==='hole_row'?'穴列の円の復元':'交差部の枝の削除'});
+    };
+    document.getElementById('scanLocalCad').onclick=()=>{
+      if(e.busy||!e.doc||!e.background)return;
+      if(e.mode==='cadScope'){e.setMode('select');return;}
+      this.reset(e);
+      e.setMode('cadScope');
     };
     document.getElementById('scanCadReview').onclick=()=>{
       if(e.busy||!e.doc||!e.background)return;
@@ -89,6 +95,17 @@ window.DraftInspect={
     e.inspection=null;
     if(hadBatch&&e.selected){e.selected.clear();e.anchors?.clear();}
     document.getElementById('candidateList').replaceChildren();document.getElementById('candidateSummary').textContent=message;document.getElementById('candidateDetail').textContent='候補は誤りと限りません。形状を確認してから編集してください。';
+  },
+  scanBox(e,a,b){
+    if(e.busy||!e.doc||!e.background||e.mode!=='cadScope')return;
+    const scope=[Math.max(0,Math.floor(Math.min(a[0],b[0]))),Math.max(0,Math.floor(Math.min(a[1],b[1]))),
+      Math.min(e.doc.width,Math.ceil(Math.max(a[0],b[0]))),Math.min(e.doc.height,Math.ceil(Math.max(a[1],b[1])))];
+    if(scope[2]-scope[0]<4||scope[3]-scope[1]<4){
+      document.getElementById('candidateSummary').textContent='図面内をもう少し広く囲んでください。';
+      return;
+    }
+    e.setMode('select');
+    this.scanDenseBranches(e,null,{cadReview:true,scope});
   },
   cancelRectClosure(e,{keepBusy=false}={}){
     const wasActive=!!this._rcJob;
@@ -449,11 +466,12 @@ window.DraftInspect={
       :[]);
     const protectionBoxes=shared?.protectionBoxes||(e.protection||[]).map(b=>b.slice());
     const useFull=!cadReview&&doc.width<=4096&&doc.height<=4096&&doc.width*doc.height<=8000000;
-    this._dbJob={requestId,doc,sig,paper,baseResult,ocrBoxes,protectionBoxes,crops:[],cropIndex:0,useFull,cadReview,t0:performance.now()};
+    const cadScope=shared?.scope||null;
+    this._dbJob={requestId,doc,sig,paper,baseResult,ocrBoxes,protectionBoxes,crops:[],cropIndex:0,useFull,cadReview,cadScope,t0:performance.now()};
     e.inspection=null;
     e.setBusy(true);
     const status=document.getElementById('status');
-    if(status)status.textContent=cadReview?'穴列と交差部を原図と照合しています…':'確認候補（太線・密集部の余分な枝を含む）を検出しています…';
+    if(status)status.textContent=cadScope?'範囲内の主線と枝を原図と照合しています…':cadReview?'穴列と交差部を原図と照合しています…':'確認候補（太線・密集部の余分な枝を含む）を検出しています…';
     try{
       if(useFull){
         const cv=document.createElement('canvas');
@@ -475,7 +493,7 @@ window.DraftInspect={
         });
       }else{
         window.requestDraftDenseBranches({
-          requestId,mode:'plan',fullSize:[doc.width,doc.height],ocrBoxes,protectionBoxes,cadReview
+          requestId,mode:'plan',fullSize:[doc.width,doc.height],ocrBoxes,protectionBoxes,cadReview,cadScope
         });
       }
     }catch(err){
@@ -547,14 +565,16 @@ window.DraftInspect={
     if(job.cadReview){
       const items=data.items||[];
       const holes=items.filter(i=>i.subkind==='hole_row').length;
-      e.inspection={cadReviewScanned:true,cadSig:job.sig,scanId:job.requestId,items,index:-1,buckets:{},allItems:items};
+      const gaps=items.filter(i=>i.subkind==='main_gap').length;
+      e.inspection={cadReviewScanned:true,cadScope:job.cadScope,cadSig:job.sig,scanId:job.requestId,items,index:-1,buckets:{},allItems:items};
       const list=document.getElementById('candidateList');
       list.replaceChildren();
-      items.forEach((it,i)=>list.add(new Option(`${i+1}. ${it.subkind==='hole_row'
+      items.forEach((it,i)=>list.add(new Option(`${i+1}. ${it.subkind==='main_gap'?'主線を接続　'+it.length.toFixed(1)+' px':it.subkind==='hole_row'
         ?'穴列の円を復元　直径 '+(it.radius*2).toFixed(1)+' px'
-        :'交差部を整理　枝 '+it.suspect_refs.length+' 本'}${it.blocked?'（手動確認）':''}`,String(i))));
+        :(it.basis==='continuous_shaft'?'太線の途中':'交差部')+'　枝 '+it.suspect_refs.length+' 本'}${it.blocked?'（手動確認）':''}`,String(i))));
       list.selectedIndex=-1;
-      const summary=`復元案：穴列 ${holes}件 ／ 交差部 ${items.length-holes}件${data.truncated?'（検索上限に達したため一部のみ）':''}`;
+      const summary=(job.cadScope?`範囲内：主線 ${gaps}件 ／ 枝 ${items.length-gaps}件`:`復元案：穴列 ${holes}件 ／ 交差部 ${items.length-holes}件`)
+        +(data.truncated?'（検索上限。範囲を絞ってください）':'');
       document.getElementById('candidateSummary').textContent=summary;
       document.getElementById('candidateDetail').textContent=items.length?'候補を選ぶと拡大します。適用するまで図面は変わりません。':'原図から確認できる復元案はありません。';
       if(status)status.textContent=summary+'。図面は変更していません。';
@@ -771,7 +791,8 @@ window.DraftInspect={
       e.view.scale=Math.max(.005,Math.min(9,(r.width-36)/span,(r.height-36)/span));
       e.view.x=r.width/2-x*e.view.scale;e.view.y=r.height/2-y*e.view.scale;
       document.getElementById('candidateList').value=String(index);
-      const detail=item.blocked?'手動確認：':hole
+      const detail=item.blocked?'手動確認：':item.subkind==='main_gap'
+        ?`青緑の2本を橙の点線でつなぎます。既存の線は動かさず、隙間 ${item.length.toFixed(1)} px に直線を1本追加します。`:hole
         ?`${item.fragment_refs.length?'赤紫の断片が置換対象です。':'原図にのみ線跡があります。'}青緑は基準穴、橙の点線は復元案です。ピッチ ${item.pitch.toFixed(1)} px、円周の線跡 ${Math.round(item.ring_coverage*100)}%。`
         :`赤紫の枝を省き、青緑の主線だけで描き直すと原図との差が局所的に${Math.round(item.confidence*100)}%減ります。`;
       document.getElementById('candidateDetail').textContent=`${index+1}/${result.items.length} ${detail} ${item.blocked||'適用後は Ctrl+Z で元に戻せます。'}`;
@@ -843,6 +864,14 @@ window.DraftInspect={
     const resultsBox=document.getElementById('inspectionResults');
     if(resultsBox){resultsBox.hidden=!result;resultsBox.classList.toggle('cad-review',!!result?.cadReviewScanned);}
     const cadScan=document.getElementById('scanCadReview');
+    const localScan=document.getElementById('scanLocalCad'),scoping=e.mode==='cadScope';
+    localScan.disabled=busy||!e.background||!window.requestDraftDenseBranches;
+    if(localScan.getAttribute('aria-pressed')!==String(scoping)){
+      localScan.setAttribute('aria-pressed',String(scoping));
+      localScan.textContent=scoping?'範囲点検を中止（Esc）':'範囲を囲んで主線・枝を点検';
+      e.canvas.classList.toggle('cad-scope',scoping);
+      if(!result)document.getElementById('candidateSummary').textContent=scoping?'調べる場所をドラッグで囲んでください。':'候補は未検出です。';
+    }
     if(cadScan){
       cadScan.disabled=busy||!e.background||!window.requestDraftDenseBranches;
       const label=result?.cadReviewScanned?'復元案を閉じる':'穴列・交差部の復元案';
@@ -855,7 +884,7 @@ window.DraftInspect={
     applyCad.hidden=item?.kind!=='cadReview'||!!item.blocked||e.mode!=='select';
     applyCad.disabled=busy||applyCad.hidden;
     if(!applyCad.hidden){
-      applyCad.textContent=item.subkind==='junction'?`赤紫の枝 ${item.suspect_refs.length}本を削除`
+      applyCad.textContent=item.subkind==='main_gap'?'隙間に直線を追加':item.subkind==='junction'?`赤紫の枝 ${item.suspect_refs.length}本を削除`
         :item.fragment_refs.length?`断片 ${item.fragment_refs.length}本を円に置換`:'この位置に円を追加';
     }
     document.getElementById('moveGapEndpoint').disabled=busy||!['gap','junction'].includes(item?.kind)||segment?.type!=='line';
@@ -1291,6 +1320,12 @@ window.DraftInspect={
     }
   },
   draw(e,c){
+    const scope=e.inspection?.cadScope;
+    if(scope&&e.inspection.index<0&&e.mode==='select'){
+      c.save();c.strokeStyle='#0f766e';c.lineWidth=1.5/e.view.scale;
+      c.setLineDash([6/e.view.scale,4/e.view.scale]);
+      c.strokeRect(scope[0],scope[1],scope[2]-scope[0],scope[3]-scope[1]);c.restore();
+    }
     const item=e.inspection?.items[e.inspection.index];
     if(!item||e.mode!=='select')return;
     const scale=e.view.scale;
@@ -1308,7 +1343,11 @@ window.DraftInspect={
       };
       c.setLineDash([]);
       for(const ref of item.support_refs||item.keep_refs||[])drawRef(ref,'#0d9488');
-      if(item.subkind==='hole_row'){
+      if(item.subkind==='main_gap'){
+        c.beginPath();c.moveTo(...item.bridge[0]);c.lineTo(...item.bridge[1]);
+        c.strokeStyle='rgba(255,255,255,.8)';c.lineWidth=5/scale;c.stroke();
+        c.setLineDash([5/scale,3/scale]);c.strokeStyle='#e45c10';c.lineWidth=3/scale;c.stroke();
+      }else if(item.subkind==='hole_row'){
         c.beginPath();c.arc(...item.center,item.radius,0,2*Math.PI);
         c.strokeStyle='rgba(255,255,255,.8)';c.lineWidth=5/scale;c.stroke();
         for(const ref of item.fragment_refs)drawRef(ref,'#e11d48');
