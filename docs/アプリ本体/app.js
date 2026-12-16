@@ -336,7 +336,7 @@ async function convertSelected(eventOrOptions=null){
     window.DraftSession?.beforeConvert(file,page,existingSourceId);
     document.getElementById('pdfVectorWarning').textContent='';
     const drawingMode=(document.getElementById('drawingMode')?.value==='handdrawn')?'handdrawn':'standard';
-    if(isPdf){status.textContent='PDFを読み込んでいます…';canvas=await window.renderLocalPdf(file,page,Number(document.getElementById('pdfDpi').value),{mode:document.getElementById('pdfInputMode').value,handdrawn:drawingMode==='handdrawn'});}
+    if(isPdf){status.textContent='PDFを読み込んでいます…';canvas=await window.renderLocalPdf(file,page,Number(document.getElementById('pdfDpi').value),{mode:document.getElementById('pdfInputMode').value,handdrawn:drawingMode==='handdrawn',scanAssist:true});}
     else if(isTiff){status.textContent='TIFFを読み込んでいます…';canvas=await renderLocalTiff(file,page,{grayOnly:true});}
     else{
       document.getElementById('pageCount').textContent='';
@@ -412,10 +412,14 @@ async function convertSelected(eventOrOptions=null){
       tracing=DraftJapaneseOcr.eraseRecognized(tracing,texts);
     }
     let aiGrayBuffer=null,aiInkProbBuffer=null,aiJuncBuffer=null,aiCurveBuffer=null,aiSemanticBuffer=null,aiUpstreamOptions=null,aiNote=null,aiRepair={};
+    const scanAssist=!!canvas.draftScanGray && tracing===canvas && !deskewAngle && !postRotatePlan && !texts.length;
     if(useAiPreprocess&&window.DraftPreprocessMl){
       const wAi=canvas.width,hAi=canvas.height;
       let srcGray;
-      if(tracing.draftGrayPixels){
+      if(scanAssist){
+        srcGray=canvas.draftScanGray;
+        delete canvas.draftScanGray;
+      }else if(tracing.draftGrayPixels){
         srcGray=new Uint8Array(tracing.draftGrayPixels);
       }else{
         const rgba=tracing.getContext('2d').getImageData(0,0,wAi,hAi).data;
@@ -462,6 +466,7 @@ async function convertSelected(eventOrOptions=null){
       noise:noiseValue,
       drawingMode,
       aiPreprocessed:!!aiGrayBuffer,
+      scanAssist,
       aiInkProbBytes:aiInkProbBuffer,
       aiJuncBytes:aiJuncBuffer,
       aiCurveBytes:aiCurveBuffer,
